@@ -67,13 +67,21 @@ Combined experimental rootfs uncompressed breakdown (`67e61d1`, 19 audited ELF b
 
 Note on RAM budget: target hardware has 32 MiB DRAM (`~25 MiB` usable after kernel + PBO DMA reservations). Because `uhttpd` + `rpcd` + `procd` + `ubusd` + `omcid`/`oamd` run concurrently and `ucode` runs on-demand per `/cgi-bin/luci` request, actual free RAM and OOM behavior under load **must be measured on hardware during Phase 9** before considering any build stable.
 
-## 5. Hardware qualification and recovery checklist (Phases 8–9)
+## 5. Hardware qualification results and remaining checklist (Phases 8–9)
 
-Do not write to physical flash until every item below is completed and explicitly authorized:
+### Bench hardware measurements (RTL9602C / RLX5281 V0.2, Slot 0 uncommitted trial)
 
-1. Establish authorized administrative shell access to the physical HSGQ XPON stick (`192.168.0.1`, router `sfp1` = `192.168.0.2/24`, keeping existing PPPoE WAN untouched).
-2. Run read-only hardware identification (`uname -a`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/mtd`, `/proc/cmdline`, `flash get HW_HWVER`, `flash get PON_MODE`, `flash get LAN_SDS_MODE`, `nv getenv`) to verify exact board revision, SoC, RAM, NOR partition geometry, active slot, committed slot, and absence of a pending trial boot.
-3. Capture and hash-verify a full private backup of `mtd0`–`mtd7` (especially `mtd3` config/calibration/identity and `mtd1`/`mtd2` U-Boot environment copies) stored outside Git.
-4. Confirm recovery path (dual-slot `sw_tryactive` rollback + external SPI programmer or UART if available) and host-side 2.5G link settings.
-5. Flash **only the inactive slot** via `fwu.sh <inactive_slot> <tarball>` and test with one-shot `nv setenv sw_tryactive <inactive_slot>` (never write `sw_commit` upfront; never erase `mtd3` or overwrite both slots).
-6. Validate cold boot, SSH/LuCI reachability, 1G/2.5G host link, optical DDM/temperature, GPON/EPON registration, hardware forwarding, PPPoE passthrough, sustained throughput, RAM headroom under load, watchdog, and automatic trial rollback.
+* **Pre-flash safety & backup:** Verified stock layout (`256K boot`, `8K env`, `8K env2`, `240K config` jffs2, dual `1328K k0/k1` + `2512K r0/r1`), both U-Boot env copies CRC-valid and agreeing on `sw_commit=1`, full private 8 MiB (`mtd0`–`mtd7`) MD5/SHA-256-verified backup stored outside Git, and `ed25519` keys staged on `/var/config/dropbear.d/authorized_keys`.
+* **Automatic rollback verified (Trial #1):** Booting Slot 0 without `HOST_SERDES=hisgmii` (stick stock SerDes `0x214=0x00260112`, `0x21808=0x71e0`, `0x2d8b8=0x000bffff`) booted cleanly into userspace and automatically reverted via `odi_wdt: client trial missed its 300 s deadline -- resetting` to committed stock Slot 1 (`V1.0-220923`).
+* **HiSGMII boot & runtime stability (Trial #2):** Setting `HOST_SERDES=hisgmii` in `/var/config/odi.conf` synced the host SerDes in **1 s** (`host_forced=Y`, `host_autoneg=Y`, `host_link=1`), confirmed `userland_ok=1` at `21 s`, released the `trial` watchdog client on two-way SSH traffic, and ran >65 minutes (`3,906 s`) with zero kernel warnings/traps/OOMs.
+* **Measured RAM & flash on 32 MiB DRAM:** `MemTotal: 26,752 kB`, `MemAvailable: 14,428 kB` (`MemFree: 7,104 kB`, `Cached: 11,844 kB`) with `ubusd`, `rpcd`, `procd`, `uhttpd`, `dropbear`, `omcid`, `syslogd`, `klogd`, and `svc-xpon-telemetry.sh` running concurrently; `/var/config` `136 / 240 KiB` (`57%`).
+* **Optics, thermals, and RPC:** Laser driver `0x6a (GN25L95)` initialized cleanly, `odi_sfp_mirror` enabled host EEPROM diagnostics, SoC hwmon `70.0–75.0 °C`, module DDM `46.1 °C` / `3.225 V` / `0.00 mA` (no fiber attached), `ubus` exposed `file`, `hotplug.button`, `luci`, `rc`, `rpc-sys`, `service`, `session`, `system`, `uci`, `xpon`.
+* **Hardware-only issues found and fixed:**
+  1. `/www/cgi-bin/luci` used `#!/usr/bin/env ucode` while BusyBox only installed `/bin/env` (causing HTTP `500`); fixed by rewriting the CGI shebang to `#!/usr/bin/ucode`, adding `/usr/bin/env -> ../../bin/busybox`, and enforcing an interpreter-existence gate in `scripts/verify-firmware.sh`.
+  2. BusyBox `awk` interpreted the escaped hyphen in `clean_token()` (`rpcd/xpon`), stripping `-` from firmware version strings; fixed by placing `-` at the end of the bracket expression (`[^A-Za-z0-9._+/ -]`).
+
+### Remaining live-line qualification before committing or declaring stable
+
+1. Re-flash inactive Slot 0 with the patched image and verify live HTTP `GET /cgi-bin/luci/` (`403` login page + `200` translations/assets), authenticated LuCI **Status → Overview** & **Status → XPON** views, and hyphen-preserved `xpon.status` firmware version.
+2. Validate cold power-cycle recovery, GPON (`O5`) and/or EPON (`PON_MODE=2` + `EPON_MAC_ADDR`) optical registration on a live OLT line, hardware switch forwarding, PPPoE passthrough, and sustained throughput under load.
+3. Only commit the tested slot (`nv commit 0`) after all checks above pass.

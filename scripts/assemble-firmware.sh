@@ -117,6 +117,7 @@ cp -a "$LUCI_SRC/modules/luci-mod-system/root/usr/share/rpcd/acl.d/." "$STAGE/us
 
 cp "$BUILD/rpcd/unauthenticated.json" "$STAGE/usr/share/rpcd/acl.d/unauthenticated.json"
 cp -a "$ROOT/package/luci-app-xpon/files/." "$STAGE/"
+sed -i '1s|^#!/usr/bin/env ucode$|#!/usr/bin/ucode|' "$STAGE/www/cgi-bin/luci"
 chmod 755 "$STAGE/www/cgi-bin/luci" "$STAGE/usr/libexec/rpcd/xpon"
 
 # Minify LuCI JS files using host jsmin from luci-base to minimize SquashFS footprint.
