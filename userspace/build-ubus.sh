@@ -8,12 +8,12 @@ cmake -S json-c -B json-build -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR
     -DCMAKE_C_COMPILER="$cc" -DCMAKE_C_FLAGS="$flags" -DCMAKE_EXE_LINKER_FLAGS=-static \
     -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
     -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DDISABLE_EXTRA_LIBS=ON \
-    -DBUILD_TESTING=OFF -DBUILD_APPS=OFF -DDISABLE_WERROR=ON
+    -DDISABLE_THREAD_LOCAL_STORAGE=ON -DBUILD_TESTING=OFF -DBUILD_APPS=OFF -DDISABLE_WERROR=ON
 cmake --build json-build --target json-c -j3
 read -ra args <<< "$flags"
 args+=(-Wall -Wextra -Werror -Wno-unused-parameter -std=gnu99 -I. -Ijson-c -Ijson-build
        '-DUBUS_UNIX_SOCKET="/var/run/ubus/ubus.sock"' -DUBUS_MAX_MSGLEN=1048576)
-"$cc" "${args[@]}" -c libubox/{avl,avl-cmp,blob,blobmsg,blobmsg_json,uloop,usock,ustream,ustream-fd,vlist,utils,safe_list,kvlist,ulog}.c
+"$cc" "${args[@]}" -c libubox/{avl,avl-cmp,blob,blobmsg,blobmsg_json,uloop,usock,ustream,ustream-fd,vlist,utils,safe_list,kvlist,ulog,udebug}.c
 mips-linux-uclibc-ar rcs libubox.a ./*.o
 link() {
     local bin=$1

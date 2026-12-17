@@ -9,4 +9,16 @@ for i in {1..50}; do
     sleep 0.1
 done
 test -S "$socket"
-timeout 10 qemu-mips-static ./ubus-mips -s "$socket" list | grep -Fx 'ubus'
+client() {
+    timeout 10 qemu-mips-static ./ubus-mips -s "$socket" -t 3 "$@"
+}
+client list
+client listen xpon.fixture > /tmp/events &
+listener=$!
+for i in {1..10}; do
+    sleep 0.1
+    client send xpon.fixture '{"state":"O5"}'
+    if grep -q 'O5' /tmp/events; then break; fi
+done
+wait "$listener"
+grep -F 'xpon.fixture' /tmp/events | grep -F 'O5'
