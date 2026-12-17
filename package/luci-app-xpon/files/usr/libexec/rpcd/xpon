@@ -47,7 +47,7 @@ read_soc_temp() {
     read_bounded /proc/meminfo
 } | awk '
 function clean_token(s) {
-    gsub(/[^A-Za-z0-9._+\-\/ ]/, "", s)
+    gsub(/[^A-Za-z0-9._+\/ -]/, "", s)
     gsub(/^ +| +$/, "", s)
     if (length(s) > 64) s = substr(s, 1, 64)
     return s

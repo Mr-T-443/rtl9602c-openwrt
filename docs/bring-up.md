@@ -2,7 +2,7 @@
 
 ## 1. Current qualification boundary
 
-All build, instruction-audit, packaging, and QEMU user-mode runtime milestones are implemented and verified in CI. **No physical RTL9602C stick has been flashed, booted, or optically registered with this experimental OpenWrt firmware yet.** Keep the unmodified `odi-oss v1.21.0` reference build (`reference.yml`) as an independent reproducibility baseline.
+All build, instruction-audit, packaging, QEMU user-mode runtime, and initial bench hardware trial-boot milestones are implemented and verified on an RTL9602C (`RLX5281 V0.2`, 32 MiB DRAM, 8 MiB SPI NOR) stick (uncommitted Slot 0 trial over HiSGMII, with verified automatic 300 s watchdog rollback to committed stock Slot 1). **Live fiber optical registration (GPON O5 / EPON LLID), hardware forwarding, and PPPoE passthrough remain unverified.** Keep the unmodified `odi-oss v1.21.0` reference build (`reference.yml`) as an independent reproducibility baseline.
 
 | Workflow | What it verifies | Boundary / limitation |
 | --- | --- | --- |

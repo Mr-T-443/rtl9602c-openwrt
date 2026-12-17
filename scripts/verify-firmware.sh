@@ -118,7 +118,7 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
     [[ -L "$fs/etc/config" ]] || { echo "FAIL: /etc/config symlink to /var/config missing" >&2; exit 1; }
 
     required_files=(
-        bin/busybox sbin/init sbin/dropbearmulti sbin/ip
+        bin/busybox usr/bin/env sbin/init sbin/dropbearmulti sbin/ip
         bin/nv bin/diag bin/omcid bin/oamd
         sbin/uci sbin/ubusd bin/ubus usr/bin/jshn
         sbin/rpcd sbin/procd usr/sbin/uhttpd usr/bin/ucode
@@ -138,6 +138,23 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
     for rel in "${required_files[@]}"; do
         [[ -e "$fs/$rel" ]] || { echo "FAIL: missing required rootfs path: /$rel" >&2; exit 1; }
     done
+
+    # Verify CGI shebang and that every script interpreter exists inside rootfs.
+    head -n 1 "$fs/www/cgi-bin/luci" | grep -Fxq '#!/usr/bin/ucode' || {
+        echo "FAIL: /www/cgi-bin/luci must use #!/usr/bin/ucode" >&2
+        exit 1
+    }
+    while IFS= read -r sc; do
+        first=$(head -n 1 "$sc" 2>/dev/null || true)
+        if [[ "$first" == '#!'/* ]]; then
+            interp=${first#\#!}
+            interp=${interp%% *}
+            [[ -e "$fs$interp" ]] || {
+                echo "FAIL: missing script interpreter $interp referenced by ${sc#"$fs"}" >&2
+                exit 1
+            }
+        fi
+    done < <(find "$fs/www/cgi-bin" "$fs/usr/libexec/rpcd" "$fs/etc/scripts" "$fs/etc/init.d" -type f | LC_ALL=C sort)
 
     if [[ "$require_locked" -eq 1 ]]; then
         [[ -f "$fs/etc/odi-keys-only" ]] || { echo "FAIL: /etc/odi-keys-only missing on locked build" >&2; exit 1; }

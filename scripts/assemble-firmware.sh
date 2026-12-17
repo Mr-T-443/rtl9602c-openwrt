@@ -60,6 +60,7 @@ for a in $applets; do
             ln -sf busybox "$STAGE/bin/$a" ;;
     esac
 done
+ln -sf ../../bin/busybox "$STAGE/usr/bin/env"
 cp -a "$ODI/rootfs/skeleton/." "$STAGE/"
 chmod 755 "$STAGE"/etc/init.d/* "$STAGE"/etc/scripts/*
 rm -rf "$STAGE/tmp"

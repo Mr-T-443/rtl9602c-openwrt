@@ -2,7 +2,7 @@
 
 Independent, reproducible OpenWrt and LuCI firmware development for Realtek RTL9602C / Lexra RLX5281 XPON SFP ONU sticks (ODI DFP-34X-2C2 / HSGQ XPON family), built on top of pinned upstream [odi-oss](https://github.com/AndreZiviani/odi-oss) platform drivers, OpenWrt 6.18 generic kernel patches, and a native RLX5281-audited OpenWrt + LuCI userspace.
 
-**Status** — End-to-end experimental OpenWrt + LuCI + GPON/EPON firmware assembly and CI verification are operational (`uImage` `1,210,055` / `1,359,872` B, SquashFS `rootfs` `2,371,584` / `2,572,288` B, all 19 ELF binaries passing `isa-audit` + `isa-allowlist`). **No physical hardware boot or optical registration qualification has been performed yet.** See [engineering bring-up report and hardware qualification checklist](docs/bring-up.md).
+**Status** — End-to-end experimental OpenWrt + LuCI + GPON/EPON firmware assembly, CI verification, and initial bench hardware trial-boot qualification on an RTL9602C (`RLX5281 V0.2`, 32 MiB DRAM, 8 MiB SPI NOR) stick are operational (`uImage` `1,210,055` / `1,359,872` B, SquashFS `rootfs` `2,371,584` / `2,572,288` B, all 19 ELF binaries passing `isa-audit` + `isa-allowlist`, `~14.4 MiB` available RAM over >65 min uptime, HiSGMII 1 s sync, verified automatic 300 s watchdog trial rollback). **Live fiber optical registration (GPON O5 / EPON LLID), hardware data-plane forwarding, and PPPoE passthrough are not yet qualified.** See [engineering bring-up report and hardware qualification checklist](docs/bring-up.md).
 
 ## Workflows
 
