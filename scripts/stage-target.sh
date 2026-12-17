@@ -16,4 +16,6 @@ cp -R "$odi/kernel/extra" "$target/files"
 find "$target/files" -name README.md -type f -delete
 cp "$odi"/kernel/618/patches/*.patch "$target/patches-6.18/"
 grep -E '^(CONFIG_|# CONFIG_)' "$odi/kernel/618/config" > "$target/config-6.18"
+# libubox uloop uses epoll and timerfd. procd watches paths with inotify.
+sed -i -E "s/^# CONFIG_(EPOLL|INOTIFY_USER|TIMERFD|EVENTFD|SIGNALFD) is not set$/CONFIG_\\1=y/" "$target/config-6.18"
 cp -R package/luci-app-xpon "$ow/package/"
