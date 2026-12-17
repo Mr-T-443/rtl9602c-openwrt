@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end QEMU MIPS runtime test:
-#   jshn, ucode (fs/math/uci/ubus), ubusd, rpcd (+ luci-app-xpon backend + ACLs),
+#   jshn, ucode (fs/math/uci/ubus/render), ubusd, rpcd (+ luci-app-xpon backend + ACLs),
 #   uhttpd (static HTTP + /ubus JSON-RPC + unauthorized ACL denial), and procd.
 set -euo pipefail
 
@@ -52,7 +52,7 @@ jshn_out=$(qemu-mips-static ./rt-bin/jshn-mips -r '{"mode":"EPON","host":"up"}')
 printf '%s\n' "$jshn_out" | grep -F "json_add_string 'mode' 'EPON';"
 printf '%s\n' "$jshn_out" | grep -F "json_add_string 'host' 'up';"
 
-echo "=== 2. ucode core + static fs/math/uci under QEMU MIPS ==="
+echo "=== 2. ucode core + static fs/math/uci + render() under QEMU MIPS ==="
 uc_out=$(qemu-mips-static ./rt-bin/ucode-mips -e '
   import { readfile } from "fs";
   import { sin } from "math";
@@ -60,10 +60,11 @@ uc_out=$(qemu-mips-static ./rt-bin/ucode-mips -e '
   const c = cursor("/etc/config");
   const mode = c.get("xpon", "fixture", "mode");
   const hl = trim(readfile("'"$work"'/sys/module/odi_switch/parameters/host_link"));
-  printf("%s|%s|%d\n", mode, hl, sin(0));
+  const rendered = render(function(m) { printf("R:%s", m); }, mode);
+  printf("%s|%s|%d|%s\n", mode, hl, sin(0), rendered);
 ')
 echo "ucode output: $uc_out"
-test "$uc_out" = "EPON|1|0"
+test "$uc_out" = "EPON|1|0|R:EPON"
 
 echo "=== 3. ubusd + rpcd + real luci-app-xpon backend under QEMU MIPS ==="
 qemu-mips-static ./ubusd-mips -s "$socket" &
@@ -147,10 +148,11 @@ index_resp=$(http_req GET /index.html)
 printf '%s\n' "$index_resp" | grep -F '200 OK'
 printf '%s\n' "$index_resp" | grep -F 'RTL9602C OpenWrt'
 
-# Unauthenticated session MUST be denied access to xpon.status (code 6 = UBUS_STATUS_PERMISSION_DENIED).
+# Unauthenticated session MUST be denied access to xpon.status (-32002 Access denied).
 denied_resp=$(http_req POST /ubus '{"jsonrpc":"2.0","id":1,"method":"call","params":["00000000000000000000000000000000","xpon","status",{}]}')
 echo "Unauthenticated /ubus xpon.status: $denied_resp"
-printf '%s\n' "$denied_resp" | grep -F '"result":[6]'
+printf '%s\n' "$denied_resp" | grep -F '"code":-32002'
+printf '%s\n' "$denied_resp" | grep -F 'Access denied'
 
 # Create a real session via ubus, grant only luci-app-xpon read ACL, then call via HTTP /ubus.
 sid=$(ubus_cli call session create '{"timeout":60}' | sed -n 's/.*"ubus_rpc_session": "\([0-9a-f]*\)".*/\1/p')
@@ -165,6 +167,7 @@ printf '%s\n' "$ok_resp" | grep -F '"state":"valid LLID"'
 # Verify read-only ACL boundary: session granted only xpon.status cannot call uci.set.
 uci_denied=$(http_req POST /ubus "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"call\",\"params\":[\"$sid\",\"uci\",\"set\",{\"config\":\"xpon\"}]}")
 echo "Least-privilege /ubus uci.set: $uci_denied"
-printf '%s\n' "$uci_denied" | grep -F '"result":[6]'
+printf '%s\n' "$uci_denied" | grep -F '"code":-32002'
+printf '%s\n' "$uci_denied" | grep -F 'Access denied'
 
 echo "All OpenWrt MIPS runtime tests passed under QEMU."
