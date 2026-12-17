@@ -1,0 +1,50 @@
+#!/bin/sh
+# Expose only bounded, non-identifying state from the ODI drivers.
+case "$1" in
+    list) echo '{"status":{}}'; exit 0 ;;
+    call) [ "$2" = status ] || exit 1 ;;
+    *) exit 1 ;;
+esac
+
+read_status() {
+    if [ -r "$1" ]; then
+        cat "$1" 2>/dev/null
+    fi
+}
+
+{
+    echo '@epon'
+    read_status /proc/odi_epon/status
+    echo '@gpon'
+    read_status /proc/odi_gpon/status
+    echo '@host'
+    read_status /sys/module/odi_switch/parameters/host_link
+} | awk '
+BEGIN { mode="unknown"; state="unknown"; host="unknown"; signal="unknown" }
+/^@/ { section=$0; next }
+section=="@epon" {
+    if ($0=="mode epon") epon=1
+    if ($0=="active 0") inactive=1
+    if ($0=="signal 1") signal="present"
+    if ($0=="signal 0") signal="absent"
+    if ($1=="llid" && $2~/^[0-7]$/ && $3=="valid" && $4~/^[01]$/) {
+        seen[$2]=1
+        if ($4==1) valid[$2]=1
+    }
+}
+section=="@gpon" && $1=="state" && $2~/^[1-7]$/ && $3=="(O" $2 ")" { gpon="O" $2 }
+section=="@host" && /^[01]$/ { host=($1==1 ? "up" : "down") }
+END {
+    if (epon) {
+        mode="EPON"
+        for (i in seen) rows++
+        for (i in valid) links++
+        if (inactive) state="inactive"
+        else if (signal=="absent") state="no signal"
+        else if (rows==8 && signal=="present") state=(links ? "valid LLID" : "no valid LLID")
+    } else if (gpon) {
+        mode="GPON"
+        state=gpon
+    }
+    printf "{\"mode\":\"%s\",\"state\":\"%s\",\"signal\":\"%s\",\"host\":\"%s\"}\n", mode,state,signal,host
+}'

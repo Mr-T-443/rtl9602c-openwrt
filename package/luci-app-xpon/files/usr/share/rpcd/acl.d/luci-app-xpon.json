@@ -1,0 +1,6 @@
+{
+  "luci-app-xpon": {
+    "description": "Read XPON link state",
+    "read": { "ubus": { "xpon": [ "status" ] } }
+  }
+}
