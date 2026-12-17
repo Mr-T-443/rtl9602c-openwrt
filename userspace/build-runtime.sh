@@ -167,7 +167,7 @@ rpcd_flags=("${cflags[@]}" "${extra_defs[@]}" -DSTATIC_PLUGINS -DSTATIC_UCODE_PL
             '-DINSTALL_PREFIX="/usr"' -Irt-inc -I. -Irpcd/include -Iucode/include -Iubus -Iuci)
 "$cc" "${rpcd_flags[@]}" -Drpc_plugin=rpc_file_plugin -c rpcd/file.c -o rt-obj/rpcd_file.o
 "$cc" "${rpcd_flags[@]}" -Drpc_plugin=rpc_sys_plugin -c rpcd/sys.c -o rt-obj/rpcd_sys.o
-"$cc" "${rpcd_flags[@]}" -Drpc_plugin=rpc_ucode_plugin -c rpcd/ucode.c -o rt-obj/rpcd_ucode.o
+"$cc" "${rpcd_flags[@]}" -D_GNU_SOURCE -Drpc_plugin=rpc_ucode_plugin -c rpcd/ucode.c -o rt-obj/rpcd_ucode.o
 "$cc" "${rpcd_flags[@]}" -static -Wl,--gc-sections \
     rpcd/{main,exec,session,uci,rc,plugin}.c \
     rt-obj/rpcd_file.o rt-obj/rpcd_sys.o rt-obj/rpcd_ucode.o \
