@@ -26,7 +26,7 @@ mkdir -p rt-obj rt-bin rt-inc/json-c
 cp json-c/*.h json-build/*.h rt-inc/json-c/
 
 # Build full static support archives: libubox, libuci, libubus, libudebug.
-ubox_inc=(-I. -Irt-inc -Ijson-c -Ijson-build)
+ubox_inc=(-Irt-inc -I. -Ijson-c -Ijson-build)
 ubox_srcs=(avl avl-cmp base64 blob blobmsg blobmsg_json json_script kvlist md5
            runqueue safe_list udebug udebug-remote ulog uloop usock ustream
            ustream-fd utils vlist)
@@ -90,7 +90,7 @@ audit_bin rt-bin/jshn-mips
 echo "=== 2. rpcd (with static file + rpc-sys plugins and /usr/libexec/rpcd exec) ==="
 patch -d rpcd -p1 --batch --forward < ../userspace/patches/rpcd-static-plugins.patch
 rpcd_flags=("${cflags[@]}" "${extra_defs[@]}" -DSTATIC_PLUGINS
-            '-DINSTALL_PREFIX="/usr"' -I. -Irt-inc -Irpcd/include -Iubus -Iuci)
+            '-DINSTALL_PREFIX="/usr"' -Irt-inc -I. -Irpcd/include -Iubus -Iuci)
 "$cc" "${rpcd_flags[@]}" -Drpc_plugin=rpc_file_plugin -c rpcd/file.c -o rt-obj/rpcd_file.o
 "$cc" "${rpcd_flags[@]}" -Drpc_plugin=rpc_sys_plugin -c rpcd/sys.c -o rt-obj/rpcd_sys.o
 "$cc" "${rpcd_flags[@]}" -static -Wl,--gc-sections \
@@ -101,7 +101,7 @@ audit_bin rt-bin/rpcd-mips
 
 echo "=== 3. uhttpd (with static uhttpd_ubus handler) ==="
 uhttpd_flags=("${cflags[@]}" "${extra_defs[@]}" -D_FILE_OFFSET_BITS=64 -DHAVE_UBUS
-              -I. -Irt-inc -Iuhttpd -Iubus)
+              -Irt-inc -I. -Iuhttpd -Iubus)
 "$cc" "${uhttpd_flags[@]}" -Duhttpd_plugin=uhttpd_ubus_plugin -c uhttpd/ubus.c -o rt-obj/uhttpd_ubus.o
 "$cc" "${uhttpd_flags[@]}" -static -Wl,--gc-sections \
     uhttpd/{main,listen,client,utils,file,auth,cgi,relay,proc,handler}.c \
@@ -113,7 +113,7 @@ audit_bin rt-bin/uhttpd-mips
 echo "=== 4. procd (+ init, askfirst, udevtrigger, upgraded) ==="
 procd_flags=("${cflags[@]}" -DHAS_UDEBUG
              '-DEARLY_PATH="/usr/sbin:/sbin:/usr/bin:/bin"'
-             -Iprocd -Iudebug -I. -Irt-inc -Iubus -Iuci)
+             -Iprocd -Iudebug -Irt-inc -I. -Iubus -Iuci)
 procd_srcs=(procd signal state hotplug-dispatch inittab rcS ubus system sysupgrade
             watchdog plug/coldplug plug/hotplug initd/mkdev
             service/service service/instance service/validate service/trigger service/watch service/vrf
@@ -151,7 +151,7 @@ uc_flags=("${cflags[@]}" -fwrapv -fno-asynchronous-unwind-tables -D_GNU_SOURCE -
           -DUCODE_NO_DLOPEN -DUCODE_STATIC_MODULES -DUCODE_NO_MEMSTREAM
           -DHAVE_PARSE_END -DHAVE_ARRAY_EXT -DHAVE_JSON_UINT64
           '-DLIB_SEARCH_PATH="/usr/share/ucode/*.uc", "./*.uc"'
-          -Iucode/include -I. -Irt-inc -Iubus -Iuci)
+          -Iucode/include -Irt-inc -I. -Iubus -Iuci)
 uc_core=(lexer lib vm chunk vallist compiler source types program platform main)
 for s in "${uc_core[@]}"; do
     "$cc" "${uc_flags[@]}" -c "ucode/$s.c" -o "rt-obj/uc_$s.o"
