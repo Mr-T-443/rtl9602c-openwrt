@@ -79,6 +79,8 @@ Note on RAM budget: target hardware has 32 MiB DRAM (`~25 MiB` usable after kern
 * **Hardware-only issues found and fixed:**
   1. `/www/cgi-bin/luci` used `#!/usr/bin/env ucode` while BusyBox only installed `/bin/env` (causing HTTP `500`); fixed by rewriting the CGI shebang to `#!/usr/bin/ucode`, adding `/usr/bin/env -> ../../bin/busybox`, and enforcing an interpreter-existence gate in `scripts/verify-firmware.sh`.
   2. BusyBox `awk` interpreted the escaped hyphen in `clean_token()` (`rpcd/xpon`), stripping `-` from firmware version strings; fixed by placing `-` at the end of the bracket expression (`[^A-Za-z0-9._+/ -]`).
+  3. Authenticated `GET /cgi-bin/luci/` and `/admin/status/overview` threw HTTP `500` (`No Lua runtime installed`) because `luci-mod-status/ucode/template/admin_status/index.ut` was omitted from `/usr/share/ucode/luci/`; fixed in `scripts/assemble-firmware.sh`, gated in `scripts/verify-firmware.sh`, and covered by authenticated QEMU CGI assertions in `userspace/test-runtime.sh`.
+  4. Fixed five additional authenticated LuCI runtime gaps via `scripts/patch-luci-stage.py` and `rootfs/openwrt/`: BusyBox-compatible `/usr/libexec/syslog-wrapper` (System Log), `luci/sys.uc` `process_list()` parsing for ODI BusyBox `top -bn1` (Processes), atomic SHA-512 `/var/config/shadow` updates in `rpcd/ucode/luci` `setPassword` (Router Password on read-only SquashFS `/etc`), `/usr/lib/os-release` + `/tmp/sysinfo/model` for `procd` `system.board` metadata, and `L.resolveDefault` on `network.interface.dump` in `routes.js` (Routing without `netifd`).
 
 ### Remaining live-line qualification before committing or declaring stable
 

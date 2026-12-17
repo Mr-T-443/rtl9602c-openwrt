@@ -10,6 +10,7 @@ on:
       - 'package/luci-app-xpon/**'
       - 'scripts/reconcile-epon.sh'
       - 'scripts/assemble-firmware.sh'
+      - 'scripts/patch-luci-stage.py'
       - 'scripts/verify-firmware.sh'
       - '.github/workflows/firmware.yml'
 

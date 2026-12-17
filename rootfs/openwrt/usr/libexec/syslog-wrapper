@@ -1,0 +1,8 @@
+#!/bin/sh
+# Minimal BusyBox logread wrapper for LuCI Status -> System Log (ODI BusyBox logread lacks -e).
+if [ -x /sbin/logread ]; then
+	exec /sbin/logread
+elif [ -x /usr/sbin/logread ]; then
+	exec /usr/sbin/logread
+fi
+exit 1

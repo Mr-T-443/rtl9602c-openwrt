@@ -51,23 +51,28 @@ cp rpcd/unauthenticated.json /usr/share/rpcd/acl.d/unauthenticated.json
 cp ../package/luci-app-xpon/files/usr/share/rpcd/acl.d/luci-app-xpon.json /usr/share/rpcd/acl.d/luci-app-xpon.json
 cp ../package/luci-app-xpon/files/usr/share/luci/menu.d/luci-app-xpon.json /usr/share/luci/menu.d/luci-app-xpon.json
 
-# Stage pinned LuCI base + bootstrap theme into container filesystem so both rpcd-mod-ucode and /cgi-bin/luci run live.
+# Stage pinned LuCI base + status + bootstrap theme into container filesystem so both rpcd-mod-ucode and /cgi-bin/luci run live.
 if [[ -d luci/modules/luci-base ]]; then
     cp -a luci/modules/luci-base/ucode/. /usr/share/ucode/luci/
+    cp -a luci/modules/luci-mod-status/ucode/. /usr/share/ucode/luci/
     cp -a luci/themes/luci-theme-bootstrap/ucode/. /usr/share/ucode/luci/
     printf "export const revision = 'rtl9602c-lab', branch = 'OpenWrt SNAPSHOT';\n" > /usr/share/ucode/luci/version.uc
     cp -a luci/modules/luci-base/root/usr/share/rpcd/ucode/. /usr/share/rpcd/ucode/
     cp -a luci/modules/luci-base/root/usr/share/rpcd/acl.d/. /usr/share/rpcd/acl.d/
     cp -a luci/modules/luci-base/root/usr/share/luci/menu.d/. /usr/share/luci/menu.d/
+    cp -a luci/modules/luci-mod-status/root/usr/share/luci/menu.d/. /usr/share/luci/menu.d/
+    cp -a luci/modules/luci-mod-status/root/usr/share/rpcd/acl.d/. /usr/share/rpcd/acl.d/
     cp -a luci/modules/luci-base/htdocs/. "$work/www/"
+    cp -a luci/modules/luci-mod-status/htdocs/. "$work/www/"
     cp -a luci/themes/luci-theme-bootstrap/htdocs/. "$work/www/"
     cp luci/modules/luci-base/root/etc/config/luci /etc/config/luci
     printf "\nconfig internal themes\n\toption Bootstrap '/luci-static/bootstrap'\n" >> /etc/config/luci
-    # Wrap /usr/bin/ucode so /www/cgi-bin/luci (#!/usr/bin/env ucode) executes the MIPS binary under QEMU.
+    # Wrap /usr/bin/ucode so /www/cgi-bin/luci (#!/usr/bin/ucode) executes the MIPS binary under QEMU.
     cat > /usr/bin/ucode <<EOF
 #!/bin/sh
 exec qemu-mips-static "$PWD/rt-bin/ucode-mips" "\$@"
 EOF
+    sed -i '1s|^#!/usr/bin/env ucode$|#!/usr/bin/ucode|' "$work/www/cgi-bin/luci"
     chmod 755 /usr/bin/ucode "$work/www/cgi-bin/luci"
 fi
 
@@ -166,13 +171,16 @@ qemu-mips-static ./rt-bin/uhttpd-mips -f -p "127.0.0.1:$port" -h "$work/www" -c 
 pids+=($!)
 
 http_req() {
-    local method=$1 path=$2 body=${3:-}
+    local method=$1 path=$2 body=${3:-} cookie=${4:-}
+    local extra=""
+    [[ -n "$cookie" ]] && extra="Cookie: $cookie\r\n"
     exec 3<>"/dev/tcp/127.0.0.1/$port"
     if [[ -n "$body" ]]; then
-        printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' \
-            "$method" "$path" "${#body}" "$body" >&3
+        printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%bContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' \
+            "$method" "$path" "$extra" "${#body}" "$body" >&3
     else
-        printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' "$method" "$path" >&3
+        printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%bConnection: close\r\n\r\n' \
+            "$method" "$path" "$extra" >&3
     fi
     cat <&3
     exec 3>&-
@@ -214,5 +222,18 @@ echo "Live /cgi-bin/luci/ status line: $(printf '%s\n' "$luci_http" | head -n 1)
 printf '%s\n' "$luci_http" | grep -Eq 'HTTP/1\.1 (200|403)'
 printf '%s\n' "$luci_http" | grep -F 'luci_username'
 printf '%s\n' "$luci_http" | grep -F '/luci-static/bootstrap'
+
+# Render authenticated Overview (/) and XPON (/admin/status/xpon) pages to catch missing ucode templates.
+ubus_cli call session grant "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"access-group\",\"objects\":[[\"luci-mod-status-index\",\"read\"],[\"luci-app-xpon\",\"read\"]]}"
+ubus_cli call session set "{\"ubus_rpc_session\":\"$sid\",\"values\":{\"username\":\"root\"}}"
+auth_overview=$(http_req GET /cgi-bin/luci/ "" "sysauth_http=$sid")
+echo "Authenticated /cgi-bin/luci/ status line: $(printf '%s\n' "$auth_overview" | head -n 1)"
+printf '%s\n' "$auth_overview" | grep -F 'HTTP/1.1 200 OK'
+printf '%s\n' "$auth_overview" | grep -F "instantiateView('status/index')"
+! printf '%s\n' "$auth_overview" | grep -F 'No Lua runtime installed'
+auth_xpon=$(http_req GET /cgi-bin/luci/admin/status/xpon "" "sysauth_http=$sid")
+echo "Authenticated /cgi-bin/luci/admin/status/xpon status line: $(printf '%s\n' "$auth_xpon" | head -n 1)"
+printf '%s\n' "$auth_xpon" | grep -F 'HTTP/1.1 200 OK'
+printf '%s\n' "$auth_xpon" | grep -F 'status/xpon'
 
 echo "All OpenWrt + LuCI MIPS runtime tests passed under QEMU."

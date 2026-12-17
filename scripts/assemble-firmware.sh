@@ -41,7 +41,7 @@ done
 STAGE="$BUILD/openwrt-rootfs"
 PACK="$BUILD/openwrt-pack"
 rm -rf "$STAGE" "$PACK" "$OUT_DIR"
-mkdir -p "$STAGE"/{bin,sbin,lib,etc,dev,proc,sys,var,mnt,root,usr/bin,usr/sbin,usr/libexec/rpcd,usr/share/rpcd/acl.d,usr/share/rpcd/ucode,usr/share/luci/menu.d,usr/share/ucode/luci,www} \
+mkdir -p "$STAGE"/{bin,sbin,lib,etc,dev,proc,sys,var,mnt,root,usr/bin,usr/sbin,usr/lib,usr/libexec/rpcd,usr/share/rpcd/acl.d,usr/share/rpcd/ucode,usr/share/luci/menu.d,usr/share/ucode/luci,www} \
          "$PACK" "$OUT_DIR"
 
 echo "== Staging BusyBox + ODI base skeleton =="
@@ -98,6 +98,7 @@ install -m 755 "$RT_BIN/ucode-mips" "$STAGE/usr/bin/ucode"
 
 echo "== Installing minimal LuCI (base + status + system + bootstrap + luci-app-xpon) =="
 cp -a "$LUCI_SRC/modules/luci-base/ucode/." "$STAGE/usr/share/ucode/luci/"
+cp -a "$LUCI_SRC/modules/luci-mod-status/ucode/." "$STAGE/usr/share/ucode/luci/"
 cp -a "$LUCI_SRC/themes/luci-theme-bootstrap/ucode/." "$STAGE/usr/share/ucode/luci/"
 printf "export const revision = '%s', branch = 'OpenWrt SNAPSHOT';\n" "$VERSION" \
     > "$STAGE/usr/share/ucode/luci/version.uc"
@@ -119,6 +120,7 @@ cp "$BUILD/rpcd/unauthenticated.json" "$STAGE/usr/share/rpcd/acl.d/unauthenticat
 cp -a "$ROOT/package/luci-app-xpon/files/." "$STAGE/"
 sed -i '1s|^#!/usr/bin/env ucode$|#!/usr/bin/ucode|' "$STAGE/www/cgi-bin/luci"
 chmod 755 "$STAGE/www/cgi-bin/luci" "$STAGE/usr/libexec/rpcd/xpon"
+python3 "$ROOT/scripts/patch-luci-stage.py" "$STAGE"
 
 # Minify LuCI JS files using host jsmin from luci-base to minimize SquashFS footprint.
 if [[ -f "$LUCI_SRC/modules/luci-base/src/jsmin.c" ]]; then
@@ -134,7 +136,22 @@ fi
 
 echo "== Applying OpenWrt service overlay and inittab integration =="
 cp -a "$ROOT/rootfs/openwrt/." "$STAGE/"
-chmod 755 "$STAGE"/etc/scripts/svc-*.sh "$STAGE/etc/scripts/seed-openwrt-config.sh"
+chmod 755 "$STAGE"/etc/scripts/svc-*.sh "$STAGE/etc/scripts/seed-openwrt-config.sh" "$STAGE/usr/libexec/syslog-wrapper"
+cat > "$STAGE/usr/lib/os-release" <<EOF
+NAME="OpenWrt"
+VERSION="SNAPSHOT"
+ID="openwrt"
+ID_LIKE="lede openwrt"
+PRETTY_NAME="OpenWrt SNAPSHOT ($VERSION)"
+VERSION_ID="snapshot"
+BUILD_ID="$VERSION"
+OPENWRT_BOARD="rtl9602c/rlx5281"
+OPENWRT_ARCH="mips_rlx5281"
+OPENWRT_RELEASE="OpenWrt SNAPSHOT ($VERSION)"
+OPENWRT_DEVICE_MANUFACTURER="Realtek / ODI"
+OPENWRT_DEVICE_PRODUCT="DFP-34X-2C2 (RTL9602C)"
+EOF
+ln -sf ../usr/lib/os-release "$STAGE/etc/os-release"
 cp "$LUCI_SRC/modules/luci-base/root/etc/config/luci" "$STAGE/etc/openwrt-defaults/luci"
 printf "\nconfig internal themes\n\toption Bootstrap '/luci-static/bootstrap'\n" >> "$STAGE/etc/openwrt-defaults/luci"
 [[ -L "$STAGE/etc/config" ]] || die "/etc/config symlink was unexpectedly replaced"

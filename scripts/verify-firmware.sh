@@ -122,7 +122,9 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
         bin/nv bin/diag bin/omcid bin/oamd
         sbin/uci sbin/ubusd bin/ubus usr/bin/jshn
         sbin/rpcd sbin/procd usr/sbin/uhttpd usr/bin/ucode
+        usr/lib/os-release usr/libexec/syslog-wrapper
         usr/libexec/rpcd/xpon www/cgi-bin/luci
+        usr/share/ucode/luci/template/admin_status/index.ut
         www/luci-static/resources/view/status/xpon.js
         www/luci-static/resources/view/status/include/25_xpon.js
         etc/init.d/rcS etc/init.d/rcS.pon etc/inittab
@@ -154,7 +156,7 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
                 exit 1
             }
         fi
-    done < <(find "$fs/www/cgi-bin" "$fs/usr/libexec/rpcd" "$fs/etc/scripts" "$fs/etc/init.d" -type f | LC_ALL=C sort)
+    done < <(find "$fs/www/cgi-bin" "$fs/usr/libexec" "$fs/etc/scripts" "$fs/etc/init.d" -type f | LC_ALL=C sort)
 
     if [[ "$require_locked" -eq 1 ]]; then
         [[ -f "$fs/etc/odi-keys-only" ]] || { echo "FAIL: /etc/odi-keys-only missing on locked build" >&2; exit 1; }
