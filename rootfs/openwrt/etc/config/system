@@ -1,0 +1,5 @@
+config system
+	option hostname 'OpenWrt'
+	option timezone 'UTC'
+	option ttylogin '1'
+	option log_size '64'

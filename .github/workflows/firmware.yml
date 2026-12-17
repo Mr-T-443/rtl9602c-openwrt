@@ -1,0 +1,122 @@
+name: Experimental OpenWrt firmware
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'rootfs/**'
+      - 'port/**'
+      - 'userspace/**'
+      - 'package/luci-app-xpon/**'
+      - 'scripts/reconcile-epon.sh'
+      - 'scripts/assemble-firmware.sh'
+      - 'scripts/verify-firmware.sh'
+      - '.github/workflows/firmware.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch pinned upstream sources
+        run: |
+          make download
+          cd build
+          fetch() {
+            git init "$1"
+            git -C "$1" fetch --depth=1 "$2" "$3"
+            git -C "$1" checkout --detach "$3"
+          }
+          fetch epon-base https://github.com/AndreZiviani/odi-oss.git 20f26a5cc55e26c222c5eb403c2a3b3fac02fa53
+          git init epon
+          git -C epon fetch --depth=1 https://github.com/AndreZiviani/odi-oss.git refs/pull/578/head
+          test "$(git -C epon rev-parse FETCH_HEAD)" = d37abe14e9552c0c5cc342cc0b50edb5156bda0c
+          git -C epon checkout --detach FETCH_HEAD
+          fetch openwrt https://github.com/openwrt/openwrt.git 3bff3809f0dfe21d480188157b0b9213deff0799
+          fetch uci https://github.com/openwrt/uci.git 74f6277aabffc943d026f406df57c22595134c42
+          fetch libubox https://github.com/openwrt/libubox.git 184418767364cacbab01525b533a8717d5e117e1
+          fetch ubus https://github.com/openwrt/ubus.git faa929a7e720815e972768ce1bb04c4e572a1332
+          fetch udebug https://github.com/openwrt/udebug.git 6726e98ad69402e79b6d0b305012ace857ca0786
+          fetch rpcd https://github.com/openwrt/rpcd.git 469d7852316ef692805396d8af744ec43604b842
+          fetch uhttpd https://github.com/openwrt/uhttpd.git 93b05e0b65d91c23c5aa8fdde378df1f174ec71d
+          fetch ucode https://github.com/ucode-lang/ucode.git fda347dd78e9e5be0bc52ec64ee8b99103ee4cbe
+          fetch procd https://github.com/openwrt/procd.git e9c33ebee813ec41021537ec912969db541d8665
+          fetch luci https://github.com/openwrt/luci.git 75a306df84a020c57a631ef5b4c02ace56d93387
+          fetch lucihttp https://github.com/jow-/lucihttp.git 9b5b683fbb2bb0010aa031d620d0ab8105516757
+
+      - name: Reconcile EPON PR 578 onto odi-oss v1.21.0 and run EPON host tests
+        run: |
+          scripts/reconcile-epon.sh build/odi-oss build/epon-base build/epon build/odi-reconciled
+          cd build/odi-reconciled
+          for suite in test/epon_*_test.sh; do
+            bash "$suite"
+          done
+
+      - name: Build reconciled OpenWrt + GPON + EPON Linux 6.18.68 kernel
+        run: |
+          odi=build/odi-reconciled
+          ow=build/openwrt
+          tree="$odi/kernel/618/mainline"
+          generic="$ow/target/linux/generic"
+          "$odi/kernel/618/fetch.sh"
+          cp -a "$generic/files/." "$tree/"
+          for group in backport pending hack; do
+            "$ow/scripts/patch-kernel.sh" "$tree" "$generic/$group-6.18"
+          done
+          cp port/rtl9602c/patches-6.18/*.patch "$odi/kernel/618/patches/"
+          sed -i -E "s/^# CONFIG_(EPOLL|INOTIFY_USER|TIMERFD|EVENTFD|SIGNALFD) is not set$/CONFIG_\\1=y/" "$odi/kernel/618/config"
+          make -C "$odi" kernel
+          out="$odi/build/kernel-618"
+          "$odi/packages/isa-audit.sh" "$out/vmlinux"
+
+      - name: Build ODI base packages (busybox, dropbear, iproute2) and PON daemons (omcid, oamd, diag, nv)
+        run: |
+          make -C build/odi-reconciled busybox packages src
+          make -C build/odi-reconciled/src/epon test
+
+      - name: Build and audit OpenWrt + LuCI Lexra userspace runtime
+        run: |
+          curl -fsSL --retry 3 https://github.com/json-c/json-c/releases/download/json-c-0.19-20260627/json-c-0.19-nodoc.tar.gz -o json.tar.gz
+          echo '704927172443309a8efeb162060bb215548e1286e5568514007dd2cc35a0a164  json.tar.gz' | sha256sum -c -
+          mkdir build/json-c
+          tar -xf json.tar.gz -C build/json-c --strip-components=1
+          img=$(build/odi-reconciled/toolchain/image.sh oss)
+          docker run --rm -v "$PWD:/src" -w /src/build "$img" bash -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends cmake
+            bash ../userspace/build-uci.sh
+            bash ../userspace/build-ubus.sh
+            bash ../userspace/build-runtime.sh'
+
+      - name: Assemble deterministic experimental firmware and enforce all verification gates
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends squashfs-tools
+          ver="openwrt-rtl9602c-exp-$(git rev-parse --short HEAD)"
+          VERSION="$ver" scripts/assemble-firmware.sh
+          scripts/verify-firmware.sh --require-locked --require-openwrt \
+            --system-map build/odi-reconciled/build/kernel-618/System.map \
+            "out/firmware/$ver.tar"
+          cat out/firmware/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload experimental unqualified firmware report and manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rtl9602c-openwrt-experimental-report
+          path: |
+            out/firmware/manifest.json
+            out/firmware/report.md
+            out/firmware/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7

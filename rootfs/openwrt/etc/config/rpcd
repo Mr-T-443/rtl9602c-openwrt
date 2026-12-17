@@ -1,0 +1,3 @@
+config rpcd
+	option socket '/var/run/ubus/ubus.sock'
+	option timeout '30'

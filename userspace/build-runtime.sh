@@ -130,9 +130,9 @@ done
     -c ucode/lib/uloop.c -o rt-obj/uc_lib_mod_uloop.o
 
 if [[ "$have_luci" -eq 1 ]]; then
-    # Generate plural_formula.c/.h using host lemon from luci-base.
-    gcc -std=gnu17 -O2 -o rt-obj/lemon luci/modules/luci-base/src/contrib/lemon.c
-    (cd luci/modules/luci-base/src/lib && "$OLDPWD/rt-obj/lemon" -q plural_formula.y)
+    # Generate plural_formula.c/.h using host lemon from luci-base (lempar.c sits beside lemon.c).
+    gcc -std=gnu17 -O2 -o luci/modules/luci-base/src/contrib/lemon luci/modules/luci-base/src/contrib/lemon.c
+    (cd luci/modules/luci-base/src/lib && ../contrib/lemon -q plural_formula.y)
 
     "$cc" "${uc_flags[@]}" -Duc_module_init=uc_module_init_html -Duc_module_entry=uc_module_entry_html \
         -c luci/contrib/package/ucode-mod-html/src/html.c -o rt-obj/uc_lib_mod_html.o

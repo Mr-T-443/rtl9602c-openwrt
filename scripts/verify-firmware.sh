@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Automated firmware verification gate for RTL9602C OpenWrt experimental tarballs.
+# Refuses oversized partitions, bad headers/checksums, missing binaries/recovery scripts,
+# unlocked/credential-bearing builds, or leaked secrets.
+set -euo pipefail
+
+KERNEL_LIMIT=1359872
+ROOTFS_LIMIT=2572288
+
+tarball=""
+sysmap=""
+require_locked=0
+require_openwrt=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --system-map) sysmap=$2; shift 2 ;;
+        --require-locked) require_locked=1; shift ;;
+        --require-openwrt) require_openwrt=1; shift ;;
+        -*) echo "unknown option: $1" >&2; exit 2 ;;
+        *) tarball=$1; shift ;;
+    esac
+done
+
+[[ -n "$tarball" && -f "$tarball" ]] || { echo "verify-firmware: missing tarball" >&2; exit 1; }
+tar_dir=$(dirname "$tarball")
+
+if compgen -G "$tar_dir/root-password*" >/dev/null; then
+    echo "FAIL: credential file found alongside archive in $tar_dir" >&2
+    exit 1
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+members=$(tar -tf "$tarball" | LC_ALL=C sort)
+expected=$(printf '%s\n' fwu.sh fwu_ver md5.txt rootfs uImage)
+if [[ "$members" != "$expected" ]]; then
+    echo "FAIL: archive members mismatch" >&2
+    echo "Expected: $expected" >&2
+    echo "Actual:   $members" >&2
+    exit 1
+fi
+
+tar -xf "$tarball" -C "$work"
+
+echo "== Checking md5.txt =="
+(cd "$work" && md5sum -c md5.txt)
+
+echo "== Checking uImage header, CRCs and partition limit =="
+python3 - "$work/uImage" "$KERNEL_LIMIT" "$sysmap" <<'PY'
+import struct, sys, zlib
+
+path, limit = sys.argv[1], int(sys.argv[2])
+sysmap = sys.argv[3] if len(sys.argv) > 3 else ""
+blob = open(path, "rb").read()
+assert 64 < len(blob) <= limit, f"uImage size {len(blob)} exceeds limit {limit}"
+
+hdr = bytearray(blob[:64])
+magic, hcrc, ts, dsize, load, ep, dcrc, os_t, arch, img_t, comp = struct.unpack(">IIIIIIIBBBB", hdr[:32])
+assert magic == 0x27051956, f"bad uImage magic 0x{magic:08x}"
+assert arch == 5, f"expected MIPS arch (5), got {arch}"
+assert comp == 3, f"expected LZMA comp (3), got {comp}"
+assert load == 0x80000000, f"expected load 0x80000000, got 0x{load:08x}"
+assert dsize == len(blob) - 64, f"uImage data size mismatch: header={dsize}, actual={len(blob)-64}"
+
+hdr[4:8] = b"\x00\x00\x00\x00"
+calc_hcrc = zlib.crc32(hdr) & 0xFFFFFFFF
+assert calc_hcrc == hcrc, f"uImage header CRC mismatch: 0x{calc_hcrc:08x} != 0x{hcrc:08x}"
+
+calc_dcrc = zlib.crc32(blob[64:]) & 0xFFFFFFFF
+assert calc_dcrc == dcrc, f"uImage data CRC mismatch: 0x{calc_dcrc:08x} != 0x{dcrc:08x}"
+
+if sysmap:
+    expected_ep = None
+    for line in open(sysmap):
+        parts = line.split()
+        if len(parts) == 3 and parts[1] == "T" and parts[2] == "kernel_entry":
+            expected_ep = int(parts[0], 16)
+            break
+    assert expected_ep is not None, "kernel_entry not found in System.map"
+    assert ep == expected_ep, f"uImage entry 0x{ep:08x} != System.map kernel_entry 0x{expected_ep:08x}"
+
+print(f"uImage OK: {len(blob)} / {limit} bytes, load=0x{load:08x}, ep=0x{ep:08x}")
+PY
+
+echo "== Checking rootfs SquashFS superblock and partition limit =="
+python3 - "$work/rootfs" "$ROOTFS_LIMIT" <<'PY'
+import struct, sys
+
+path, limit = sys.argv[1], int(sys.argv[2])
+blob = open(path, "rb").read()
+assert 96 <= len(blob) <= limit, f"rootfs size {len(blob)} exceeds limit {limit}"
+
+magic, inodes, mkfs_t, blk_sz, frags, comp_id, blk_log, flags, no_ids, maj, min_v = \
+    struct.unpack("<IIIIIHHHHHH", blob[:32])
+assert magic == 0x73717368, f"bad squashfs magic 0x{magic:08x}"
+assert (maj, min_v) == (4, 0), f"expected squashfs 4.0, got {maj}.{min_v}"
+assert comp_id == 4, f"expected xz compression (4), got {comp_id}"
+assert blk_sz == 262144, f"expected 262144 block size, got {blk_sz}"
+print(f"rootfs OK: {len(blob)} / {limit} bytes, squashfs {maj}.{min_v}, xz, block={blk_sz}")
+PY
+
+if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
+    echo "== Inspecting unpacked OpenWrt rootfs contents =="
+    fs="$work/fs"
+    unsquashfs -q -d "$fs" "$work/rootfs"
+
+    required_files=(
+        bin/busybox sbin/init sbin/dropbearmulti sbin/ip
+        bin/nv bin/diag bin/omcid bin/oamd
+        sbin/uci sbin/ubusd bin/ubus usr/bin/jshn
+        sbin/rpcd sbin/procd usr/sbin/uhttpd usr/bin/ucode
+        usr/libexec/rpcd/xpon www/cgi-bin/luci
+        www/luci-static/resources/view/status/xpon.js
+        www/luci-static/resources/view/status/include/25_xpon.js
+        etc/init.d/rcS etc/init.d/rcS.pon etc/inittab
+        etc/scripts/slot-state.sh etc/scripts/trial-guard.sh etc/scripts/safe-mode.sh
+        etc/scripts/pon-mode.sh etc/scripts/svc-ubusd.sh etc/scripts/svc-rpcd.sh
+        etc/scripts/svc-procd.sh etc/scripts/svc-uhttpd.sh
+        lib/firmware/odi/sdkinit.bin lib/firmware/odi/modload.bin
+        lib/firmware/odi/gpon_init.bin lib/firmware/odi/epon_init.bin
+    )
+    for rel in "${required_files[@]}"; do
+        [[ -e "$fs/$rel" ]] || { echo "FAIL: missing required rootfs path: /$rel" >&2; exit 1; }
+    done
+
+    if [[ "$require_locked" -eq 1 ]]; then
+        [[ -f "$fs/etc/odi-keys-only" ]] || { echo "FAIL: /etc/odi-keys-only missing on locked build" >&2; exit 1; }
+        grep -q '^root:!:' "$fs/etc/passwd" || { echo "FAIL: root account is not locked in /etc/passwd" >&2; exit 1; }
+    fi
+
+    # Privacy/secret leak gate across text files in /etc and /www
+    if grep -rnI -E 'BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE KEY|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}' "$fs/etc" "$fs/www" 2>/dev/null; then
+        echo "FAIL: private key or token leaked inside rootfs" >&2
+        exit 1
+    fi
+    echo "Rootfs content, recovery scripts, locked account and secret gates passed."
+fi
+
+echo "All firmware verification gates passed."

@@ -15,11 +15,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the pinned release metadata
-        run: make test
-      - name: Exercise verification with synthetic images
-        run: bash tests/verify.sh
-      - name: Check status privacy, mode changes and offline recovery
+      - name: Check the pinned release metadata and shell syntax
+        run: |
+          make test
+          for s in scripts/*.sh userspace/*.sh tests/*.sh; do bash -n "$s"; done
+          for s in rootfs/openwrt/etc/scripts/*.sh; do sh -n "$s"; done
+      - name: Exercise verification gates with synthetic images
+        run: |
+          bash tests/verify.sh
+          bash tests/verify-firmware.sh
+      - name: Check status privacy, mode changes, overview widget and offline recovery
         run: |
           python3 tests/xpon.py
           node tests/view.cjs
