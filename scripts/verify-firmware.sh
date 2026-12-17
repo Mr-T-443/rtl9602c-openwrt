@@ -113,8 +113,7 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
     done
 
     fs="$work/fs"
-    printf 'dev\n' > "$work/exclude.txt"
-    unsquashfs -q -d "$fs" -ef "$work/exclude.txt" "$work/rootfs"
+    unsquashfs -q -d "$fs" "$work/rootfs" bin sbin usr etc lib www
 
     [[ -L "$fs/etc/config" ]] || { echo "FAIL: /etc/config symlink to /var/config missing" >&2; exit 1; }
 
