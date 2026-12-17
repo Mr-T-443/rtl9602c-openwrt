@@ -1,0 +1,46 @@
+name: LuCI package
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['package/**', 'tests/xpon.py', '.github/workflows/luci.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test RPC and LuCI syntax
+        run: |
+          python3 tests/xpon.py
+          node --check package/luci-app-xpon/files/www/luci-static/resources/view/status/xpon.js
+      - name: Fetch pinned OpenWrt SDK and LuCI metadata
+        run: |
+          sdk=openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+          curl -fLsS --retry 3 "https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/$sdk" -o sdk.tar.zst
+          echo '1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc  sdk.tar.zst' | sha256sum -c -
+          mkdir sdk
+          tar --zstd -xf sdk.tar.zst -C sdk --strip-components=1
+          cp -R package/luci-app-xpon sdk/package/
+          cd sdk
+          echo 'src-git luci https://github.com/openwrt/luci.git^75a306df84a020c57a631ef5b4c02ace56d93387' > feeds.conf
+          ./scripts/feeds update luci
+          ./scripts/feeds install luci-base
+      - name: Package architecture-independent LuCI files
+        working-directory: sdk
+        run: |
+          make defconfig
+          make package/luci-app-xpon/compile V=s
+          mkdir ../artifact
+          find bin -type f -name 'luci-app-xpon-*.apk' -exec cp {} ../artifact/ \;
+          cd ../artifact
+          sha256sum *.apk > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: luci-app-xpon
+          path: artifact/
+          retention-days: 7
