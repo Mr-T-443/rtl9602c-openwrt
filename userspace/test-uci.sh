@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -euxo pipefail
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 printf "config test 'fixture'\n\toption mode 'unknown'\n" > "$work/xpon"
 uci() {
-    qemu-mips-static ./uci-mips -c "$work" -P "$work/delta" "$@"
+    qemu-mips-static ./uci-mips -c "$work" -t "$work/delta" "$@"
 }
 mkdir "$work/delta"
 test "$(uci get xpon.fixture.mode)" = unknown
