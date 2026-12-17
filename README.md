@@ -2,7 +2,7 @@
 
 Work toward an OpenWrt and LuCI port for RTL9602C ONU sticks in the ODI DFP-34X-2C2 family.
 
-**Status** — Research and build infrastructure. No hardware-qualified image is available here.
+**Status** — Kernel and userspace bring-up. See [build status and limits](docs/bring-up.md). No hardware-qualified image is available here.
 
 ## Milestones
 
@@ -54,6 +54,12 @@ The archive is under `build/odi-oss/out/image/`. To check a downloaded archive i
 | Input | Revision |
 | --- | --- |
 | GPON reference | [020efe1](https://github.com/AndreZiviani/odi-oss/commit/020efe1f51833db0cb29ec4aae44a9b1d62c1036) |
-| Experimental EPON, for review only | [d37abe1](https://github.com/AndreZiviani/odi-oss/blob/d37abe14e9552c0c5cc342cc0b50edb5156bda0c/docs/EPON.md) |
+| Experimental EPON, isolated CI | [d37abe1](https://github.com/AndreZiviani/odi-oss/blob/d37abe14e9552c0c5cc342cc0b50edb5156bda0c/docs/EPON.md) |
 
 The EPON proposal was closed without merging. Its author reported testing two sticks on one line. Keep this work separate from the reproducible GPON baseline.
+
+## XPON status package
+
+The [LuCI workflow](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/luci.yml) produces an architecture-independent APK for an OpenWrt environment with LuCI, rpcd and the ODI kernel interfaces. Installing it on a host router alone cannot read a remote ONU. The page appears under **Status → XPON**. It reports a valid LLID separately from internet service and returns unknown when no driver data is available.
+
+Run the local tests with `python3 tests/xpon.py` and `node tests/view.cjs`. Neither command needs a device.
