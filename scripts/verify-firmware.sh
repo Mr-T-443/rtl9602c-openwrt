@@ -104,9 +104,9 @@ PY
 if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
     echo "== Inspecting unpacked OpenWrt rootfs contents =="
     # Verify essential /dev character nodes exist in the SquashFS table before non-root unpack.
-    sq_list=$(unsquashfs -ll "$work/rootfs")
+    unsquashfs -ll "$work/rootfs" > "$work/sq.list"
     for devnode in dev/console dev/null dev/kmsg; do
-        printf '%s\n' "$sq_list" | grep -q "squashfs-root/$devnode$" || {
+        grep -q "squashfs-root/$devnode$" "$work/sq.list" || {
             echo "FAIL: missing SquashFS device node: /$devnode" >&2
             exit 1
         }
