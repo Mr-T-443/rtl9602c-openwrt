@@ -1,19 +1,23 @@
 Guard thread-local storage for threadless uClibc-ng, add tmpfile() fallback
-for open_memstream()/fmemopen(), and support static built-in ucode modules
-for both import and require().
+for open_memstream()/fmemopen(), and support static built-in ucode and LuCI modules.
 
 diff --git a/compiler.c b/compiler.c
-index 85b3026..e8702ac 100644
+index 85b3026..ebdffb0 100644
 --- a/compiler.c
 +++ b/compiler.c
-@@ -4707,6 +4707,13 @@ uc_compiler_is_dynlink_module(uc_compiler_t *compiler, const char *name, const c
+@@ -4707,6 +4707,18 @@ uc_compiler_is_dynlink_module(uc_compiler_t *compiler, const char *name, const c
  		if (!strcmp(dynlink_list->entries[i], name))
  			return true;
  
 +#ifdef UCODE_STATIC_MODULES
 +	if (!strcmp(name, "fs") || !strcmp(name, "math") ||
-+	    !strcmp(name, "uci") || !strcmp(name, "ubus") ||
-+	    !strcmp(name, "uloop"))
++	    !strcmp(name, "log") || !strcmp(name, "uci") ||
++	    !strcmp(name, "ubus") || !strcmp(name, "uloop")
++#ifdef UCODE_LUCI_MODULES
++	    || !strcmp(name, "html") || !strcmp(name, "lucihttp") ||
++	    !strcmp(name, "luci.core")
++#endif
++	   )
 +		return true;
 +#endif
 +
@@ -21,7 +25,7 @@ index 85b3026..e8702ac 100644
  		return false;
  
 diff --git a/lib.c b/lib.c
-index 79ae3bb..e83e297 100644
+index 79ae3bb..fe11cb5 100644
 --- a/lib.c
 +++ b/lib.c
 @@ -33,7 +33,9 @@
@@ -47,7 +51,7 @@ index 79ae3bb..e83e297 100644
  	void (*init)(uc_vm_t *, uc_value_t *);
  	uc_value_t *scope;
  	struct stat st;
-@@ -2968,8 +2976,50 @@ uc_require_so(uc_vm_t *vm, const char *path, uc_value_t **res)
+@@ -2968,8 +2976,62 @@ uc_require_so(uc_vm_t *vm, const char *path, uc_value_t **res)
  	*res = scope;
  
  	return true;
@@ -57,9 +61,15 @@ index 79ae3bb..e83e297 100644
 +#ifdef UCODE_STATIC_MODULES
 +extern void uc_module_init_fs(uc_vm_t *vm, uc_value_t *scope);
 +extern void uc_module_init_math(uc_vm_t *vm, uc_value_t *scope);
++extern void uc_module_init_log(uc_vm_t *vm, uc_value_t *scope);
 +extern void uc_module_init_uci(uc_vm_t *vm, uc_value_t *scope);
 +extern void uc_module_init_ubus(uc_vm_t *vm, uc_value_t *scope);
 +extern void uc_module_init_uloop(uc_vm_t *vm, uc_value_t *scope);
++#ifdef UCODE_LUCI_MODULES
++extern void uc_module_init_html(uc_vm_t *vm, uc_value_t *scope);
++extern void uc_module_init_lucihttp(uc_vm_t *vm, uc_value_t *scope);
++extern void uc_module_init_luci_core(uc_vm_t *vm, uc_value_t *scope);
++#endif
 +
 +static bool
 +uc_require_static_module(uc_vm_t *vm, const char *name, uc_value_t **res)
@@ -70,9 +80,15 @@ index 79ae3bb..e83e297 100644
 +	} builtins[] = {
 +		{ "fs", uc_module_init_fs },
 +		{ "math", uc_module_init_math },
++		{ "log", uc_module_init_log },
 +		{ "uci", uc_module_init_uci },
 +		{ "ubus", uc_module_init_ubus },
 +		{ "uloop", uc_module_init_uloop },
++#ifdef UCODE_LUCI_MODULES
++		{ "html", uc_module_init_html },
++		{ "lucihttp", uc_module_init_lucihttp },
++		{ "luci.core", uc_module_init_luci_core },
++#endif
 +	};
 +	uc_value_t *modtable = ucv_property_get(uc_vm_scope_get(vm), "modules");
 +	bool found = false;
@@ -98,7 +114,7 @@ index 79ae3bb..e83e297 100644
  static uc_value_t *
  uc_loadfile(uc_vm_t *vm, size_t nargs);
  
-@@ -3125,6 +3175,10 @@ uc_require_library(uc_vm_t *vm, uc_value_t *nameval, bool module_mode)
+@@ -3125,6 +3187,10 @@ uc_require_library(uc_vm_t *vm, uc_value_t *nameval, bool module_mode)
  		return NULL;
  
  	name = ucv_string_get(nameval);
@@ -109,7 +125,7 @@ index 79ae3bb..e83e297 100644
  	search = ucv_property_get(uc_vm_scope_get(vm), "REQUIRE_SEARCH_PATH");
  
  	if (ucv_type(search) != UC_ARRAY) {
-@@ -4174,7 +4228,11 @@ uc_render(uc_vm_t *vm, size_t nargs)
+@@ -4174,7 +4240,11 @@ uc_render(uc_vm_t *vm, size_t nargs)
  	FILE *mem, *prev;
  	size_t len = 0;
  
@@ -121,7 +137,7 @@ index 79ae3bb..e83e297 100644
  
  	if (!mem)
  		goto out;
-@@ -4197,7 +4255,26 @@ uc_render(uc_vm_t *vm, size_t nargs)
+@@ -4197,7 +4267,26 @@ uc_render(uc_vm_t *vm, size_t nargs)
  
  	/* restore previous VM output */
  	vm->output = prev;

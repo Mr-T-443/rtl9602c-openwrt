@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # End-to-end QEMU MIPS runtime test:
-#   jshn, ucode (fs/math/uci/ubus/render), ubusd, rpcd (+ luci-app-xpon backend + ACLs),
-#   uhttpd (static HTTP + /ubus JSON-RPC + unauthorized ACL denial), and procd.
+#   jshn, ucode (fs/math/log/uci/ubus/html/lucihttp/luci.core/render),
+#   ubusd, rpcd (+ file, rpc-sys, rpcd-mod-ucode luci, and luci-app-xpon backend + ACLs),
+#   procd (system/service), and uhttpd (static HTTP + /ubus JSON-RPC + ACL boundary + live /cgi-bin/luci).
 set -euo pipefail
 
-socket=/tmp/ubus-rt.sock
+socket=/var/run/ubus/ubus.sock
 work=$(mktemp -d)
 pids=()
 cleanup() {
@@ -16,13 +17,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Prepare synthetic procfs/sysfs fixtures and install the real luci-app-xpon rpcd backend.
 mkdir -p "$work/proc/odi_epon" "$work/proc/odi_gpon" "$work/sys/module/odi_switch/parameters" \
-         "$work/www" /usr/libexec/rpcd /usr/share/rpcd/acl.d /var/run/rpcd /etc/config
+         "$work/www" /var/run/ubus /usr/libexec/rpcd /usr/share/rpcd/acl.d \
+         /usr/share/rpcd/ucode /usr/share/ucode/luci /usr/share/luci/menu.d \
+         /var/run/rpcd /etc/config /tmp/luci-sessions
+
 cat > "$work/proc/odi_epon/status" <<'EOF'
 mode epon
 active 1
+laser 1
 signal 1
+signal_detect 1
+rx_sync 1
 llid 0 valid 0 llid 0x0000 mac 00:00:00:00:00:00 flows 0
 llid 1 valid 0 llid 0x0000 mac 00:00:00:00:00:00 flows 0
 llid 2 valid 1 llid 0x1234 mac PRIVATE flows 1
@@ -43,30 +49,58 @@ chmod 755 /usr/libexec/rpcd/xpon
 
 cp rpcd/unauthenticated.json /usr/share/rpcd/acl.d/unauthenticated.json
 cp ../package/luci-app-xpon/files/usr/share/rpcd/acl.d/luci-app-xpon.json /usr/share/rpcd/acl.d/luci-app-xpon.json
+cp ../package/luci-app-xpon/files/usr/share/luci/menu.d/luci-app-xpon.json /usr/share/luci/menu.d/luci-app-xpon.json
+
+# Stage pinned LuCI base + bootstrap theme into container filesystem so both rpcd-mod-ucode and /cgi-bin/luci run live.
+if [[ -d luci/modules/luci-base ]]; then
+    cp -a luci/modules/luci-base/ucode/. /usr/share/ucode/luci/
+    cp -a luci/themes/luci-theme-bootstrap/ucode/. /usr/share/ucode/luci/
+    printf "export const revision = 'rtl9602c-lab', branch = 'OpenWrt SNAPSHOT';\n" > /usr/share/ucode/luci/version.uc
+    cp -a luci/modules/luci-base/root/usr/share/rpcd/ucode/. /usr/share/rpcd/ucode/
+    cp -a luci/modules/luci-base/root/usr/share/rpcd/acl.d/. /usr/share/rpcd/acl.d/
+    cp -a luci/modules/luci-base/root/usr/share/luci/menu.d/. /usr/share/luci/menu.d/
+    cp -a luci/modules/luci-base/htdocs/. "$work/www/"
+    cp -a luci/themes/luci-theme-bootstrap/htdocs/. "$work/www/"
+    cp luci/modules/luci-base/root/etc/config/luci /etc/config/luci
+    printf "\nconfig internal themes\n\toption Bootstrap '/luci-static/bootstrap'\n" >> /etc/config/luci
+    # Wrap /usr/bin/ucode so /www/cgi-bin/luci (#!/usr/bin/env ucode) executes the MIPS binary under QEMU.
+    cat > /usr/bin/ucode <<EOF
+#!/bin/sh
+exec qemu-mips-static "$PWD/rt-bin/ucode-mips" "\$@"
+EOF
+    chmod 755 /usr/bin/ucode "$work/www/cgi-bin/luci"
+fi
 
 printf "config test 'fixture'\n\toption mode 'EPON'\n" > /etc/config/xpon
-printf '<h1>RTL9602C OpenWrt</h1>\n' > "$work/www/index.html"
+printf "config system\n\toption hostname 'OpenWrt'\n" > /etc/config/system
+printf '<h1>RTL9602C OpenWrt</h1>\n' > "$work/www/probe.html"
 
 echo "=== 1. jshn under QEMU MIPS ==="
 jshn_out=$(qemu-mips-static ./rt-bin/jshn-mips -r '{"mode":"EPON","host":"up"}')
 printf '%s\n' "$jshn_out" | grep -F "json_add_string 'mode' 'EPON';"
 printf '%s\n' "$jshn_out" | grep -F "json_add_string 'host' 'up';"
 
-echo "=== 2. ucode core + static fs/math/uci + render() under QEMU MIPS ==="
+echo "=== 2. ucode core + static fs/math/log/uci/html/lucihttp/luci.core + render() under QEMU MIPS ==="
 uc_out=$(qemu-mips-static ./rt-bin/ucode-mips -e '
   import { readfile } from "fs";
   import { sin } from "math";
   import { cursor } from "uci";
+  import { entityencode } from "html";
+  import { urlencode } from "lucihttp";
+  import { uname } from "luci.core";
   const c = cursor("/etc/config");
   const mode = c.get("xpon", "fixture", "mode");
   const hl = trim(readfile("'"$work"'/sys/module/odi_switch/parameters/host_link"));
   const rendered = render(function(m) { printf("R:%s", m); }, mode);
-  printf("%s|%s|%d|%s\n", mode, hl, sin(0), rendered);
+  const enc = entityencode("<a>");
+  const uenc = urlencode("a b");
+  const sys = uname().sysname;
+  printf("%s|%s|%d|%s|%s|%s|%s\n", mode, hl, sin(0), rendered, enc, uenc, sys);
 ')
 echo "ucode output: $uc_out"
-test "$uc_out" = "EPON|1|0|R:EPON"
+test "$uc_out" = "EPON|1|0|R:EPON|&lt;a&gt;|a%20b|Linux"
 
-echo "=== 3. ubusd + rpcd + real luci-app-xpon backend under QEMU MIPS ==="
+echo "=== 3. ubusd + rpcd (file, rpc-sys, ucode luci, exec xpon) under QEMU MIPS ==="
 qemu-mips-static ./ubusd-mips -s "$socket" &
 pids+=($!)
 for _ in $(seq 1 50); do
@@ -81,15 +115,19 @@ pids+=($!)
 ubus_cli() {
     timeout 10 qemu-mips-static ./ubus-mips -s "$socket" -t 5 "$@"
 }
-for _ in $(seq 1 50); do
+for _ in $(seq 1 60); do
     if ubus_cli list 2>/dev/null | grep -qx 'xpon'; then break; fi
     sleep 0.1
 done
 ubus_list=$(ubus_cli list)
 echo "$ubus_list"
-for obj in session uci file rpc-sys xpon; do
+for obj in session uci file rpc-sys luci xpon; do
     printf '%s\n' "$ubus_list" | grep -qx "$obj"
 done
+
+luci_ver=$(ubus_cli call luci getVersion)
+echo "ubus call luci getVersion: $luci_ver"
+printf '%s\n' "$luci_ver" | grep -F 'rtl9602c-lab'
 
 xpon_json=$(ubus_cli call xpon status)
 echo "ubus call xpon status: $xpon_json"
@@ -122,9 +160,9 @@ echo "procd system info: $sys_info"
 printf '%s\n' "$sys_info" | grep -F '"uptime":'
 ubus_cli call service list | grep -F '{'
 
-echo "=== 6. uhttpd static HTTP + /ubus JSON-RPC + ACL boundary under QEMU MIPS ==="
+echo "=== 6. uhttpd static HTTP + /ubus JSON-RPC + ACL boundary + live /cgi-bin/luci ==="
 port=18080
-qemu-mips-static ./rt-bin/uhttpd-mips -f -p "127.0.0.1:$port" -h "$work/www" -u /ubus -U "$socket" &
+qemu-mips-static ./rt-bin/uhttpd-mips -f -p "127.0.0.1:$port" -h "$work/www" -c /cgi-bin -u /ubus -U "$socket" &
 pids+=($!)
 
 http_req() {
@@ -141,10 +179,10 @@ http_req() {
 }
 
 for _ in $(seq 1 50); do
-    if http_req GET /index.html 2>/dev/null | grep -q 'RTL9602C OpenWrt'; then break; fi
+    if http_req GET /probe.html 2>/dev/null | grep -q 'RTL9602C OpenWrt'; then break; fi
     sleep 0.1
 done
-index_resp=$(http_req GET /index.html)
+index_resp=$(http_req GET /probe.html)
 printf '%s\n' "$index_resp" | grep -F '200 OK'
 printf '%s\n' "$index_resp" | grep -F 'RTL9602C OpenWrt'
 
@@ -170,4 +208,11 @@ echo "Least-privilege /ubus uci.set: $uci_denied"
 printf '%s\n' "$uci_denied" | grep -F '"code":-32002'
 printf '%s\n' "$uci_denied" | grep -F 'Access denied'
 
-echo "All OpenWrt MIPS runtime tests passed under QEMU."
+# Render live LuCI page via uhttpd -> /cgi-bin/luci -> MIPS ucode -> luci.dispatcher -> Bootstrap HTML.
+luci_http=$(http_req GET /cgi-bin/luci/)
+echo "Live /cgi-bin/luci/ status line: $(printf '%s\n' "$luci_http" | head -n 1)"
+printf '%s\n' "$luci_http" | grep -Eq 'HTTP/1\.1 (200|403)'
+printf '%s\n' "$luci_http" | grep -F 'luci_username'
+printf '%s\n' "$luci_http" | grep -F '/luci-static/bootstrap'
+
+echo "All OpenWrt + LuCI MIPS runtime tests passed under QEMU."

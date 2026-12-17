@@ -1,17 +1,20 @@
-Allow rpcd to register compiled-in file and rpc-sys plugins without dlopen()
+Allow rpcd to register compiled-in file, rpc-sys, and ucode plugins without dlopen()
 on static uClibc-ng builds, while keeping /usr/libexec/rpcd executable plugins.
 
 diff --git a/plugin.c b/plugin.c
-index 4e8fdd4..f065a92 100644
+index 4e8fdd4..dd945e3 100644
 --- a/plugin.c
 +++ b/plugin.c
-@@ -483,6 +483,20 @@ static const struct rpc_daemon_ops ops = {
+@@ -483,6 +483,23 @@ static const struct rpc_daemon_ops ops = {
  	.exec_timeout       = &rpc_exec_timeout,
  };
  
 +#ifdef STATIC_PLUGINS
 +extern struct rpc_plugin rpc_file_plugin;
 +extern struct rpc_plugin rpc_sys_plugin;
++#ifdef STATIC_UCODE_PLUGIN
++extern struct rpc_plugin rpc_ucode_plugin;
++#endif
 +
 +static int
 +rpc_plugin_register_static(struct ubus_context *ctx, struct rpc_plugin *p)
@@ -26,7 +29,7 @@ index 4e8fdd4..f065a92 100644
  static int
  rpc_plugin_register_library(struct ubus_context *ctx, const char *path)
  {
-@@ -507,6 +521,7 @@ rpc_plugin_register_library(struct ubus_context *ctx, const char *path)
+@@ -507,6 +524,7 @@ rpc_plugin_register_library(struct ubus_context *ctx, const char *path)
  
  	return p->init(&ops, ctx);
  }
@@ -34,18 +37,21 @@ index 4e8fdd4..f065a92 100644
  
  int rpc_plugin_api_init(struct ubus_context *ctx)
  {
-@@ -532,6 +547,10 @@ int rpc_plugin_api_init(struct ubus_context *ctx)
+@@ -532,6 +550,13 @@ int rpc_plugin_api_init(struct ubus_context *ctx)
  		closedir(d);
  	}
  
 +#ifdef STATIC_PLUGINS
 +	rv |= rpc_plugin_register_static(ctx, &rpc_file_plugin);
 +	rv |= rpc_plugin_register_static(ctx, &rpc_sys_plugin);
++#ifdef STATIC_UCODE_PLUGIN
++	rv |= rpc_plugin_register_static(ctx, &rpc_ucode_plugin);
++#endif
 +#else
  	if ((d = opendir(RPC_LIBRARY_DIRECTORY)) != NULL)
  	{
  		while ((e = readdir(d)) != NULL)
-@@ -547,6 +566,7 @@ int rpc_plugin_api_init(struct ubus_context *ctx)
+@@ -547,6 +572,7 @@ int rpc_plugin_api_init(struct ubus_context *ctx)
  
  		closedir(d);
  	}
@@ -53,3 +59,22 @@ index 4e8fdd4..f065a92 100644
  
  	return rv;
  }
+diff --git a/ucode.c b/ucode.c
+index aa6025b..bec5618 100644
+--- a/ucode.c
++++ b/ucode.c
+@@ -1074,12 +1074,14 @@ rpc_ucode_api_init(const struct rpc_daemon_ops *ops, struct ubus_context *ctx)
+ 
+ 	request_timeout = *ops->exec_timeout;
+ 
++#ifndef STATIC_PLUGINS
+ 	/* reopen ucode.so with RTLD_GLOBAL in order to export libucode runtime
+ 	 * symbols for ucode extensions loaded later at runtime */
+ 	if (!dlopen(RPC_LIBRARY_DIRECTORY "/ucode.so", RTLD_LAZY|RTLD_GLOBAL)) {
+ 		fprintf(stderr, "Failed to dlopen() ucode.so: %s, dynamic ucode plugins may fail\n",
+ 		        dlerror());
+ 	}
++#endif
+ 
+ 	/* initialize default module search path */
+ 	uc_search_path_init(&config.module_search_path);

@@ -31,6 +31,8 @@ jobs:
           fetch uhttpd https://github.com/openwrt/uhttpd.git 93b05e0b65d91c23c5aa8fdde378df1f174ec71d
           fetch ucode https://github.com/ucode-lang/ucode.git fda347dd78e9e5be0bc52ec64ee8b99103ee4cbe
           fetch procd https://github.com/openwrt/procd.git e9c33ebee813ec41021537ec912969db541d8665
+          fetch luci https://github.com/openwrt/luci.git 75a306df84a020c57a631ef5b4c02ace56d93387
+          fetch lucihttp https://github.com/jow-/lucihttp.git 9b5b683fbb2bb0010aa031d620d0ab8105516757
       - name: Probe pinned ODI uClibc-ng toolchain capabilities
         run: |
           img=$(build/odi-oss/toolchain/image.sh oss)
@@ -43,7 +45,7 @@ jobs:
         run: |
           img=$(build/odi-oss/toolchain/image.sh diag)
           docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-uci.sh
-      - name: Cross-compile and audit ubus, ubusd and OpenWrt runtime
+      - name: Cross-compile and audit ubus, ubusd and OpenWrt + LuCI runtime
         run: |
           curl -fsSL --retry 3 https://github.com/json-c/json-c/releases/download/json-c-0.19-20260627/json-c-0.19-nodoc.tar.gz -o json.tar.gz
           echo '704927172443309a8efeb162060bb215548e1286e5568514007dd2cc35a0a164  json.tar.gz' | sha256sum -c -
@@ -59,7 +61,7 @@ jobs:
         run: |
           img=$(build/odi-oss/toolchain/image.sh diag)
           docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-ubus.sh
-      - name: Exercise rpcd, uhttpd, ucode, jshn and procd end-to-end under QEMU
+      - name: Exercise rpcd, uhttpd, ucode, jshn, procd and live LuCI CGI under QEMU
         run: |
           img=$(build/odi-oss/toolchain/image.sh diag)
           docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-runtime.sh
@@ -74,7 +76,7 @@ jobs:
           raw_total=$(du -sb "$stage" | cut -f1)
           echo "OpenWrt runtime binaries: raw=$raw_total bytes, squashfs(xz,256K)=$sq_size bytes"
           {
-            echo "### OpenWrt Lexra runtime footprint"
+            echo "### OpenWrt + LuCI Lexra runtime footprint"
             echo "| Binary | Raw bytes | xz -9 bytes |"
             echo "| --- | ---: | ---: |"
             for f in "$stage"/*; do
