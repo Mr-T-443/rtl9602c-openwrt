@@ -32,6 +32,11 @@ case "$PROFILE" in
     *) echo "assemble-firmware: invalid PROFILE '$PROFILE' (expected openwrt-luci|headless-epon)" >&2; exit 2 ;;
 esac
 
+case "$OUT_DIR" in
+    /*) ;;
+    *) OUT_DIR="$PWD/$OUT_DIR" ;;
+esac
+
 SHORT_SHA=$(git -C "$ROOT" rev-parse --short HEAD)
 if [[ -z "${VERSION:-}" ]]; then
     if [[ "$PROFILE" == "headless-epon" ]]; then
