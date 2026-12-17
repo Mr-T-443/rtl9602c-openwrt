@@ -1,0 +1,41 @@
+name: GPON reference build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/reference.yml
+      - Makefile
+      - checks/reference.sha256
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reference-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check inputs and fetch exact upstream revision
+        run: make test download
+      - name: Compile the unmodified GPON reference
+        run: make release
+      - name: Compare image with upstream SHA-256
+        run: make verify
+      - name: Save verified reference image and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: odi-oss-gpon-reference
+          path: |
+            build/odi-oss/out/image/v1.21.0.tar
+            checks/reference.sha256
+          if-no-files-found: error
+          retention-days: 7
