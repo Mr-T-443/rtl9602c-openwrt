@@ -225,7 +225,7 @@ printf '%s\n' "$luci_http" | grep -F '/luci-static/bootstrap'
 
 # Render authenticated Overview (/) and XPON (/admin/status/xpon) pages to catch missing ucode templates.
 ubus_cli call session grant "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"access-group\",\"objects\":[[\"luci-mod-status-index\",\"read\"],[\"luci-app-xpon\",\"read\"]]}"
-ubus_cli call session set "{\"ubus_rpc_session\":\"$sid\",\"values\":{\"username\":\"root\"}}"
+ubus_cli call session set "{\"ubus_rpc_session\":\"$sid\",\"values\":{\"username\":\"root\",\"token\":\"0123456789abcdef0123456789abcdef\"}}"
 auth_overview=$(http_req GET /cgi-bin/luci/ "" "sysauth_http=$sid")
 echo "Authenticated /cgi-bin/luci/ status line: $(printf '%s\n' "$auth_overview" | head -n 1)"
 printf '%s\n' "$auth_overview" | grep -F 'HTTP/1.1 200 OK'
