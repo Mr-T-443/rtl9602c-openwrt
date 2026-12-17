@@ -1,41 +1,79 @@
-# RTL9602C bring-up notes
+# RTL9602C OpenWrt bring-up and engineering report
 
-## Scope
+## 1. Current qualification boundary
 
-The lab has separate target, userspace, package and EPON experiments. No combined OpenWrt firmware is built. Keep the unmodified GPON reference available as an independent reproducibility check.
+All build, instruction-audit, packaging, and QEMU user-mode runtime milestones are implemented and verified in CI. **No physical RTL9602C stick has been flashed, booted, or optically registered with this experimental OpenWrt firmware yet.** Keep the unmodified `odi-oss v1.21.0` reference build (`reference.yml`) as an independent reproducibility baseline.
 
-| Job | What it checks | Boundary |
+| Workflow | What it verifies | Boundary / limitation |
 | --- | --- | --- |
-| [Target](../.github/workflows/target.yml) | OpenWrt target selection, generic Linux patches, board drivers, kernel size | Uses the ODI kernel builder and a staged kernel configuration |
-| [Userspace](../.github/workflows/userspace.yml) | Static UCI, ubus and ubusd for big-endian MIPS, instruction audit, QEMU configuration and event exchange | QEMU user mode uses the runner's kernel |
-| [LuCI](../.github/workflows/luci.yml) | OpenWrt 25.12.6 SDK package, read-only RPC and UI | SDK runs on x86-64. The package consists of scripts and metadata |
-| [Experimental EPON](../.github/workflows/experimental.yml) | Pinned PR 578 host tests, kernel, image, QEMU daemon tests and reference slot fit | Separate upstream tree. No experimental firmware upload |
-| [Build checks](../.github/workflows/checks.yml) | Synthetic archive fixtures, sanitized status, mode changes and offline recovery | No optical hardware |
+| [Target](../.github/workflows/target.yml) | OpenWrt `rtl9602c` (`rlx5281`) target selection, OpenWrt 6.18 generic patches, ODI board drivers, `uImage` entry/header, `vmlinux` `eret=0`/`tne=0`/ISA audit, warning classification | Uses ODI kernel builder with staged config; not yet a full OpenWrt world build |
+| [Userspace](../.github/workflows/userspace.yml) | Toolchain probe, static RLX5281 `uci`, `ubusd`, `ubus`, `jshn`, `ucode` (+ 9 static LuCI/core C modules), `rpcd` (+ `file`, `rpc-sys`, `rpcd-mod-ucode`), `uhttpd` (+ `ubus`), `procd` (+ `init`, `askfirst`, `udevtrigger`, `upgraded`); `isa-audit` + `isa-allowlist`; QEMU MIPS end-to-end tests including ACL enforcement and live `/cgi-bin/luci` | QEMU user mode runs on the runner's x86-64 Linux kernel and does not emulate RLX5281 CPU quirks or hardware peripherals |
+| [Experimental firmware](../.github/workflows/firmware.yml) | Reconciled `v1.21.0` + EPON PR #578 kernel & daemons + OpenWrt/LuCI SquashFS-xz rootfs, 19-ELF `isa-audit` + `isa-allowlist`, deterministic tar packaging (`ROOT_PW=locked`), `verify-firmware.sh` gates | Experimental unqualified artifact (`manifest.json`/`report.md`/`SHA256SUMS` uploaded; no release publication) |
+| [LuCI package](../.github/workflows/luci.yml) | OpenWrt 25.12.6 SDK packaging of `luci-app-xpon` APK, JS syntax and mock view tests | Packaging verified on x86-64 SDK; runtime verified via `userspace.yml` |
+| [Build checks](../.github/workflows/checks.yml) | Pinned metadata, shell syntax, `luci-app-xpon` privacy/adversarial tests, synthetic positive + 9 negative firmware gate tests | Host-side checks only |
 
-## CPU and board
+## 2. CPU, kernel, and toolchain strategy (Phases 1–2)
 
-The upstream [OpenWrt tree](https://github.com/openwrt/openwrt/tree/3bff3809f0dfe21d480188157b0b9213deff0799/target/linux/realtek/rtl960x) uses a 24Kc profile for its rtl960x subtarget. Its MIPS32r2 defaults can emit instructions that a Lexra RLX5281 cannot execute. Our separate target uses the ODI RTL8686 board file and CPU_R3000 exception model. Its userspace settings follow the [ODI compiler notes](https://github.com/AndreZiviani/odi-oss/blob/v1.21.0/docs/CROSS-COMPILING.md). Compiler flags alone cannot qualify the C library or compiler runtime.
+### Lexra RLX5281 constraints and toolchain decision
 
-The kernel smoke test starts with signed Linux 6.18.68, then applies OpenWrt generic backports, pending changes, hacks and the platform patches. Generic MTD patch 421 assumes a device tree. The board has none, so the platform guard keeps the existing no-match return. Preserve command-line partition parsing. The target enables epoll, timerfd, eventfd, signalfd and inotify for userspace event handling.
+The RLX5281 uses an R3000-class exception model (`rfe`, no `eret`), lacks MIPS32 `SPECIAL2` (`mul`, `clz`), traps on `teq`/`tne` and branch-likely (`beql`/`bnel`), and misexecutes `bltzl`. Crucially, as measured on hardware by `odi-oss` (`docs/KERNEL.md`), user-mode `rdhwr $3,$29` (MIPS TLS thread pointer read) dies with `SIGSEGV` (`BadVA 00000000`) under the Linux 6.18 `CPU_R3000` kernel.
 
-The UCI test performs a real commit and revert on a synthetic file. The ubus test runs a daemon, sends an event through a Unix socket and checks receipt in a second emulated client. The payload is synthetic. Neither test establishes a live optical link.
+* **Why stock OpenWrt `musl` is not used yet:** Upstream OpenWrt external toolchain configs only support `glibc` and `musl`, and stock MIPS `musl` requires `rdhwr $3,$29` for TLS (`__pthread_self()`). Without first implementing and hardware-validating safe `rdhwr` trap emulation in the R3000 kernel, `musl` binaries would crash on boot.
+* **Selected production baseline:** Pinned `odi-toolchain-uclibc:v4` (GCC 16.2.0, binutils 2.47 with Lexra opcodes, threadless uClibc-ng 1.0.59, Linux 6.18 UAPI headers).
+* **Critical GCC 16 finding fixed:** Even with `-march=mips2 -mno-branch-likely -mdivide-breaks`, GCC 16's `-fisolate-erroneous-paths-dereference` / `-fisolate-erroneous-paths-attribute` optimization emitted `teq zero,zero` traps inside `ucode` (`uc_source_line_update`, `uc_dump_insn`). Adding `-fno-isolate-erroneous-paths-dereference -fno-isolate-erroneous-paths-attribute` eliminated both illegal instructions completely. Every ELF is gated by both `isa-audit` (deny-list) and `isa-allowlist` (hardware-confirmed mnemonic allow-list).
+* **Static vs. shared uClibc-ng measurement:** `probe-toolchain.sh` confirmed `odi-toolchain-uclibc:v4` ships ISA-clean shared libraries (`ld-uClibc-1.0.59.so`: `70,428` B raw / `11,980` B `xz -9`; `libuClibc-1.0.59.so`: `747,212` B raw / `200,048` B `xz -9`). Because the complete static OpenWrt + LuCI + GPON/EPON rootfs already fits inside the `2,572,288`-byte NOR slot with **`200,704` bytes spare**, static linking is retained for fault isolation and zero dynamic-loader boot risk (switching to shared uClibc-ng remains a verified fallback if future features require additional flash headroom).
 
-## Reference flash budget
+### Kernel audit and warning classification
 
-The [published HSGQ archive](https://github.com/onetwo111/gpon-ont-dumps/tree/main/HSGQ/DFP-34X-2C2) and [ODI flashing guide](https://github.com/AndreZiviani/odi-oss/blob/v1.21.0/docs/FLASHING.md) describe two independent slots in 8 MiB NOR. The first 512 KiB contain boot, environment and configuration. Each slot has separate kernel and root filesystem limits.
+* `scripts/kernel-smoke.sh` verifies OpenWrt 6.18 generic backports, pending patches, and hacks applied ahead of ODI's RTL8686 board overlay (`port/rtl9602c/patches-6.18/0100-mtd-cmdline-no-of.patch` guards OpenWrt's OF-only MTD cmdline lookup).
+* Required kernel facilities verified in final `.config`: `MACH_RTL8686`, `CPU_R3000`, `CPU_BIG_ENDIAN`, `EPOLL`, `TIMERFD`, `INOTIFY_USER`, `EVENTFD`, `SIGNALFD`, `SQUASHFS`, `SQUASHFS_XZ`, `JFFS2_FS`, `TMPFS`, `SHMEM`, `DEVTMPFS`, `UNIX`, `PACKET`, `ODI_NIC`, `ODI_SWITCH`.
+* All **22 compiler warnings** in `build.log` were inspected and classified: `22/22` are GCC 16 `'retain' attribute ignored` warnings in mainline networking files (`net/core/filter.c`, `net/core/xdp.c`, `net/ipv4/tcp_cong.c`, `net/ipv4/tcp_cubic.c`); **0 warnings** originate from OpenWrt patches, `port/rtl9602c`, or ODI drivers.
+* `vmlinux` verified with `eret = 0`, `tne = 0`, `0` trapping instructions, `0` FP instructions, and `uImage` entry point matching `System.map` `kernel_entry` (`0x802e66a0` on reconciled GPON+EPON kernel).
 
-| Component | Limit in bytes | Stock HGU 250620 | GPON v1.21.0 | EPON experiment d37abe1 |
+## 3. OpenWrt + LuCI + PON integration (Phases 3–5)
+
+* **Minimal static OpenWrt + LuCI userspace (`userspace/`):**
+  * Cross-compiled and ISA-audited (`isa-audit` + `isa-allowlist`) `uci`, `ubusd`, `ubus`, `jshn`, `ucode` (with threadless TLS guard, `tmpfile()` fallback for `open_memstream`/`fmemopen`, and 9 static built-in modules: `fs`, `math`, `log`, `uci`, `ubus`, `uloop`, `html`, `lucihttp`, `luci.core`), `rpcd` (with static `file`, `rpc-sys`, and `rpcd-mod-ucode` plugins + `/usr/libexec/rpcd/*` exec), `uhttpd` (with static `uhttpd_ubus` JSON-RPC proxy), and `procd` (`procd`, `init`, `askfirst`, `udevtrigger`, `upgraded` linked against pinned `libudebug`).
+  * **Runtime architecture choice:** BusyBox `init` + ODI's hardware-validated `rcS`, `rcS.pon`, `slot-state.sh`, `trial-guard.sh`, `safe-mode.sh`, and `respawn.sh` supervision are preserved verbatim so PON register ordering, watchdog deadlines, and automatic trial-boot rollback are untouched. `confd` and `metricsd` are replaced by `svc-ubusd.sh`, `svc-rpcd.sh`, `svc-procd.sh` (non-PID-1 `system`/`service` ubus provider), `svc-uhttpd.sh` (port 80 `/cgi-bin/luci` + `/ubus`), and `svc-xpon-telemetry.sh` (RAM-only `/var/run` DDM/OAM refresher).
+  * **Flash-wear protection:** `/etc/config` stays a symlink to `/var/config` (`mtd3` jffs2). Default OpenWrt UCI files live in read-only `/etc/openwrt-defaults/` and are seeded once if absent by `seed-openwrt-config.sh`.
+* **EPON PR #578 reconciliation (`scripts/reconcile-epon.sh`):**
+  * Deterministically 3-way merges `d37abe1` (base `20f26a5`) onto `odi-oss v1.21.0` (`020efe1`): all 21 shared kernel driver files merge cleanly; the 3 script hunks (`diag-bundle.sh`, `flash`, `rcs-lib.sh`) preserve both `v1.21.0` MAC scrubbing/keys/`crumb_warn` and opt-in EPON (`PON_MODE=2` + `EPON_MAC_ADDR`). All EPON host suites pass (`epon_boot_test`: 86/86 + 11 OAM/protocol suites) and `oamd` QEMU tests pass.
+* **LuCI XPON status (`package/luci-app-xpon`):**
+  * Read-only ACL (`xpon.status` only), bounded parsing, privacy-sanitized output, dedicated **Status → XPON** dashboard and **Status → Overview** (`25_xpon.js`) widget covering GPON/EPON state, optical signal, provisioning/OAM state, host link & SerDes mode, DDM optics + SoC hwmon temp, dual-slot boot/rollback state, firmware version, and RAM.
+
+## 4. Measured flash budget and ELF audit (Phases 6–7)
+
+Reference 8 MiB SPI NOR dual-slot layout (`k0`/`r0` = `mtd4`/`mtd5`, `k1`/`r1` = `mtd6`/`mtd7`):
+
+| Build | `uImage` (limit `1,359,872` B) | Kernel spare | `rootfs` (limit `2,572,288` B) | Rootfs spare |
 | --- | ---: | ---: | ---: | ---: |
-| Kernel | 1,359,872 | 1,284,886 | 1,185,404 | 1,188,694 |
-| Root filesystem | 2,572,288 | 2,539,520 | 1,413,120 | 1,404,928 |
+| Stock HSGQ HGU `250620` | `1,284,886` | `74,986` | `2,539,520` | `32,768` |
+| `odi-oss v1.21.0` GPON ref | `1,185,404` | `174,468` | `1,413,120` | `1,159,168` |
+| Isolated EPON PR #578 | `1,188,694` | `171,178` | `1,404,928` | `1,167,360` |
+| **Experimental OpenWrt + LuCI + GPON/EPON** | **`1,210,055`** | **`149,817`** | **`2,371,584`** | **`200,704`** |
 
-The [experimental build](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/runs/50010606620) has 171,178 kernel bytes and 1,167,360 rootfs bytes to spare on that layout. Those figures exclude the separate OpenWrt components. Compressed space is not transferable between partitions.
+Combined experimental rootfs uncompressed breakdown (`67e61d1`, 19 audited ELF binaries, `19/19` passing `isa-audit` + `isa-allowlist`, SquashFS 4.0 `xz`, `256 KiB` blocks, `ROOT_PW=locked`):
 
-The public M114_sfp_ODI_HGU_250620.tar has SHA-256 `8f6a6cd970c3649fda0dba2daf0a4a94a6239379a107a4c46934aeaf4295bc29` and its hw_ver member reads `skip`. It cannot identify a particular board. The [Anime4000 archive](https://github.com/Anime4000/RTL960x/tree/main/Firmware/DFP-34X-2C2) lists older builds for RTL9601D. Preserve the distinction between marketed part numbers and measured hardware. A sanitized public dump cannot restore an individual device's calibration or identity.
+| Directory | Uncompressed bytes | Key contents |
+| --- | ---: | --- |
+| `/sbin` | `2,813,276` | `dropbearmulti`, `ip`, `uci`, `ubusd`, `rpcd`, `procd` |
+| `/bin` | `1,670,864` | `busybox`, `diag`, `nv`, `omcid`, `omcli`, `omciprobe`, `omcicap`, `igmpd`, `oamd`, `ubus` |
+| `/www` | `908,108` | Minified LuCI base, status, system, bootstrap theme, `luci-app-xpon` |
+| `/usr/bin` | `875,708` | `ucode` (with 9 static C modules), `jshn` |
+| `/etc` | `524,508` | ODI skeleton, `kernel-config`, OpenWrt UCI defaults, service scripts |
+| `/usr/sbin` | `359,776` | `uhttpd` (with static `uhttpd_ubus`) |
+| `/lib` | `191,688` | ODI register replay tables (`sdkinit`, `modload`, `gpon_init`, `epon_init`) |
+| `/usr/share` | `115,468` | LuCI ucode dispatcher/templates, `rpcd` ucode & ACLs, menus |
 
-## Integration work
+Note on RAM budget: target hardware has 32 MiB DRAM (`~25 MiB` usable after kernel + PBO DMA reservations). Because `uhttpd` + `rpcd` + `procd` + `ubusd` + `omcid`/`oamd` run concurrently and `ucode` runs on-demand per `/cgi-bin/luci` request, actual free RAM and OOM behavior under load **must be measured on hardware during Phase 9** before considering any build stable.
 
-- Qualify the whole OpenWrt runtime, including procd, rpcd, uhttpd, ucode and the LuCI base dependencies. Measure the final compressed filesystem and free RAM under load.
-- Integrate PON startup, watchdog handling, persistent configuration and management access. Reconcile the GPON release and experimental EPON revisions before combining them.
-- On owned test hardware, confirm the exact board, CPU, RAM, NOR layout, running slot, boot environment and negotiated host link. Preserve and privately verify the original partitions. Establish serial or programmer recovery before writing flash.
-- Validate both slots, management reachability after a cold boot, rollback, and optical registration on an authorized test line. Keep production links out of development tests.
+## 5. Hardware qualification and recovery checklist (Phases 8–9)
+
+Do not write to physical flash until every item below is completed and explicitly authorized:
+
+1. Establish authorized administrative shell access to the physical HSGQ XPON stick (`192.168.0.1`, router `sfp1` = `192.168.0.2/24`, keeping existing PPPoE WAN untouched).
+2. Run read-only hardware identification (`uname -a`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/mtd`, `/proc/cmdline`, `flash get HW_HWVER`, `flash get PON_MODE`, `flash get LAN_SDS_MODE`, `nv getenv`) to verify exact board revision, SoC, RAM, NOR partition geometry, active slot, committed slot, and absence of a pending trial boot.
+3. Capture and hash-verify a full private backup of `mtd0`–`mtd7` (especially `mtd3` config/calibration/identity and `mtd1`/`mtd2` U-Boot environment copies) stored outside Git.
+4. Confirm recovery path (dual-slot `sw_tryactive` rollback + external SPI programmer or UART if available) and host-side 2.5G link settings.
+5. Flash **only the inactive slot** via `fwu.sh <inactive_slot> <tarball>` and test with one-shot `nv setenv sw_tryactive <inactive_slot>` (never write `sw_commit` upfront; never erase `mtd3` or overwrite both slots).
+6. Validate cold boot, SSH/LuCI reachability, 1G/2.5G host link, optical DDM/temperature, GPON/EPON registration, hardware forwarding, PPPoE passthrough, sustained throughput, RAM headroom under load, watchdog, and automatic trial rollback.

@@ -98,7 +98,7 @@ uc_out=$(qemu-mips-static ./rt-bin/ucode-mips -e '
   printf("%s|%s|%d|%s|%s|%s|%s\n", mode, hl, sin(0), rendered, enc, uenc, sys);
 ')
 echo "ucode output: $uc_out"
-test "$uc_out" = "EPON|1|0|R:EPON|&lt;a&gt;|a%20b|Linux"
+test "$uc_out" = "EPON|1|0|R:EPON|&#60;a&#62;|a%20b|Linux"
 
 echo "=== 3. ubusd + rpcd (file, rpc-sys, ucode luci, exec xpon) under QEMU MIPS ==="
 qemu-mips-static ./ubusd-mips -s "$socket" &

@@ -1,65 +1,58 @@
 # RTL9602C OpenWrt development
 
-Work toward an OpenWrt and LuCI port for RTL9602C ONU sticks in the ODI DFP-34X-2C2 family.
+Independent, reproducible OpenWrt and LuCI firmware development for Realtek RTL9602C / Lexra RLX5281 XPON SFP ONU sticks (ODI DFP-34X-2C2 / HSGQ XPON family), built on top of pinned upstream [odi-oss](https://github.com/AndreZiviani/odi-oss) platform drivers, OpenWrt 6.18 generic kernel patches, and a native RLX5281-audited OpenWrt + LuCI userspace.
 
-**Status** — Kernel and userspace bring-up. See [build status and limits](docs/bring-up.md). No hardware-qualified image is available here.
+**Status** — End-to-end experimental OpenWrt + LuCI + GPON/EPON firmware assembly and CI verification are operational (`uImage` `1,210,055` / `1,359,872` B, SquashFS `rootfs` `2,371,584` / `2,572,288` B, all 19 ELF binaries passing `isa-audit` + `isa-allowlist`). **No physical hardware boot or optical registration qualification has been performed yet.** See [engineering bring-up report and hardware qualification checklist](docs/bring-up.md).
 
-## Milestones
+## Workflows
 
-1. Rebuild the [odi-oss](https://github.com/AndreZiviani/odi-oss) GPON reference firmware on GitHub Actions and compare it with the upstream release.
-2. Document CPU constraints, flash partitions, host link modes and recovery requirements by board revision.
-3. Bring up an OpenWrt target and package the PON services. Evaluate [experimental EPON work](https://github.com/AndreZiviani/odi-oss/pull/578) separately.
-4. Expose link and registration status in LuCI and validate on hardware.
+| Workflow | Status | Scope |
+| --- | --- | --- |
+| [Build checks](.github/workflows/checks.yml) | [![Build checks](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/checks.yml/badge.svg)](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/checks.yml) | Pin metadata, shell syntax, `luci-app-xpon` privacy/UI tests, synthetic positive + negative firmware verification gates |
+| [GPON reference build](.github/workflows/reference.yml) | [![GPON reference build](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/reference.yml/badge.svg)](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/reference.yml) | Byte-for-byte reproduction of unmodified upstream `odi-oss v1.21.0` (`ROOT_PW=locked`) |
+| [Experimental EPON and GPON](.github/workflows/experimental.yml) | [![Experimental EPON and GPON](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/experimental.yml/badge.svg)](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/experimental.yml) | Isolated upstream EPON PR #578 (`d37abe1`) host tests, QEMU `oamd` tests and slot fit |
+| [RTL9602C target bring-up](.github/workflows/target.yml) | [![RTL9602C target bring-up](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/target.yml/badge.svg)](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/target.yml) | OpenWrt `rtl9602c` (`rlx5281`) target selection, OpenWrt 6.18 generic patches, `uImage` entry check, `vmlinux` `eret`/`tne`/ISA audit |
+| [Lexra userspace](.github/workflows/userspace.yml) | [![Lexra userspace](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/userspace.yml/badge.svg)](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/userspace.yml) | Toolchain probe, static RLX5281 OpenWrt + LuCI runtime (`uci`, `ubusd`, `ubus`, `jshn`, `ucode` + 9 LuCI C modules, `rpcd` + `rpcd-mod-ucode`, `uhttpd` + `ubus`, `procd`), ISA audit + allowlist, QEMU MIPS end-to-end runtime & live `/cgi-bin/luci` test |
+| [LuCI package](.github/workflows/luci.yml) | [![LuCI package](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/luci.yml/badge.svg)](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/luci.yml) | Architecture-independent `luci-app-xpon` APK built with pinned OpenWrt 25.12.6 SDK |
+| [Experimental OpenWrt firmware](.github/workflows/firmware.yml) | [![Experimental OpenWrt firmware](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/firmware.yml/badge.svg)](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/firmware.yml) | Reconciled `v1.21.0` + EPON PR #578 + OpenWrt 6.18 kernel + full OpenWrt/LuCI SquashFS-xz rootfs assembly, 19-ELF ISA audit, deterministic packaging (`ROOT_PW=locked`), and automated verification gates |
 
 ## Hardware safety
 
-Keep factory dumps, calibration data, PON identifiers and credentials outside this public repository. Do not attach them to issues or CI logs. A matching model name alone does not establish board compatibility. Preserve a verified stock backup and recovery path before testing firmware.
+Keep factory dumps, calibration data, PON identifiers, and credentials outside this public repository. Do not attach them to issues or CI logs. A matching model name or `hw_ver=skip` archive does not establish physical board compatibility. Never flash firmware without confirming the exact board/SoC/RAM/flash layout, taking a verified private full-flash backup, verifying recovery access, and flashing only the inactive slot via one-shot `sw_tryactive` trial boot.
 
-## Reference build
+## Development commands
 
-[![GPON reference build](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/reference.yml/badge.svg)](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/reference.yml)
-
-The [workflow](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/reference.yml) runs on GitHub-hosted x86-64 Linux. Start it with **Run workflow** or push a change to the workflow, Makefile or pinned checksum on main. No device, login secrets or self-hosted runner are needed.
-
-It checks out [odi-oss v1.21.0](https://github.com/AndreZiviani/odi-oss/releases/tag/v1.21.0), checks the commit ID, builds with the root password locked and compares the resulting tarball with the published SHA-256. A successful run retains the image and checksum for seven days. The image is the upstream GPON firmware. It contains neither the planned OpenWrt port nor the experimental EPON code.
-
-### Development commands
-
-Use a clean checkout. Git, GNU Make, Bash and coreutils suffice for the input checks. Install actionlint for workflow linting.
+Run `make help` for the full list of targets. Lightweight local checks need only Git, GNU Make, Bash, Python 3, Node.js, and `actionlint` (with optional `lizard`):
 
 ```sh
-make audit
-make debug
+make test     # Metadata, shell syntax, luci-app-xpon tests, firmware gate tests
+make audit    # make test + actionlint + lizard CCN <= 10 check
+make luci     # LuCI XPON backend, overview widget and JS syntax checks
+make pon      # Run reconciled EPON PR #578 host suites locally
+make status   # Branch, git status, pinned reference and recent CI runs
 ```
 
-To start the hosted build with GitHub CLI and follow it, run the following from a checkout with workflow permissions.
+Heavy compilation (kernel, BusyBox/Dropbear/iproute2, OpenWrt + LuCI userspace, and full firmware assembly) runs on GitHub Actions (`ubuntu-24.04`) or on an x86-64 Linux host with Docker (`make release`, `make kernel`, `make userspace`, `make image`).
 
-```sh
-gh workflow run reference.yml --ref main
-gh run list --workflow reference.yml --limit 3
-```
+## Source provenance
 
-For a local reproduction only, use a clean x86-64 Linux checkout with Docker and the [upstream build prerequisites](https://github.com/AndreZiviani/odi-oss/blob/v1.21.0/docs/BUILDING.md). Run the steps in order.
-
-```sh
-make download
-make release
-make verify
-```
-
-The archive is under `build/odi-oss/out/image/`. To check a downloaded archive independently, run `make verify IMAGE_DIR=/path/to/directory` with the tarball in that directory. A matching hash establishes byte equality with the pinned release. Board qualification and ISP registration require separate tests.
-
-### Source provenance
-
-| Input | Revision |
+| Input | Pinned revision |
 | --- | --- |
-| GPON reference | [020efe1](https://github.com/AndreZiviani/odi-oss/commit/020efe1f51833db0cb29ec4aae44a9b1d62c1036) |
-| Experimental EPON, isolated CI | [d37abe1](https://github.com/AndreZiviani/odi-oss/blob/d37abe14e9552c0c5cc342cc0b50edb5156bda0c/docs/EPON.md) |
+| `odi-oss` GPON reference (`v1.21.0`) | `020efe1f51833db0cb29ec4aae44a9b1d62c1036` |
+| `odi-oss` EPON PR #578 (base `20f26a5`) | `d37abe14e9552c0c5cc342cc0b50edb5156bda0c` |
+| `openwrt/openwrt` (Linux `6.18.68`) | `3bff3809f0dfe21d480188157b0b9213deff0799` |
+| `openwrt/luci` | `75a306df84a020c57a631ef5b4c02ace56d93387` |
+| `jow-/lucihttp` | `9b5b683fbb2bb0010aa031d620d0ab8105516757` |
+| `ucode-lang/ucode` | `fda347dd78e9e5be0bc52ec64ee8b99103ee4cbe` |
+| `openwrt/libubox` | `184418767364cacbab01525b533a8717d5e117e1` |
+| `openwrt/uci` | `74f6277aabffc943d026f406df57c22595134c42` |
+| `openwrt/ubus` | `faa929a7e720815e972768ce1bb04c4e572a1332` |
+| `openwrt/udebug` | `6726e98ad69402e79b6d0b305012ace857ca0786` |
+| `openwrt/rpcd` | `469d7852316ef692805396d8af744ec43604b842` |
+| `openwrt/uhttpd` | `93b05e0b65d91c23c5aa8fdde378df1f174ec71d` |
+| `openwrt/procd` | `e9c33ebee813ec41021537ec912969db541d8665` |
+| `json-c` `0.19` | SHA-256 `704927172443309a8efeb162060bb215548e1286e5568514007dd2cc35a0a164` |
 
-The EPON proposal was closed without merging. Its author reported testing two sticks on one line. Keep this work separate from the reproducible GPON baseline.
+## XPON LuCI application
 
-## XPON status package
-
-The [LuCI workflow](https://github.com/Mr-T-443/rtl9602c-openwrt/actions/workflows/luci.yml) produces an architecture-independent APK for an OpenWrt environment with LuCI, rpcd and the ODI kernel interfaces. Installing it on a host router alone cannot read a remote ONU. The page appears under **Status → XPON**. It reports a valid LLID separately from internet service and returns unknown when no driver data is available.
-
-Run the local tests with `python3 tests/xpon.py` and `node tests/view.cjs`. Neither command needs a device.
+`package/luci-app-xpon` provides a strictly read-only, privacy-sanitized `rpcd` backend (`/usr/libexec/rpcd/xpon`), a dedicated **Status → XPON** view (`view/status/xpon.js`), and a **Status → Overview** include (`view/status/include/25_xpon.js`). It reports GPON `O1`–`O7` state/provisioning/counters, EPON LLID/OAM/FEC/LOS/CDR counters, host link & SerDes mode, optical DDM + SoC hwmon temperature, dual-slot boot/rollback state (`/var/run/odi-slot`), firmware version, and RAM availability without exposing serial numbers, MAC addresses, or subscriber credentials. It explicitly separates optical signal, registration, control-plane provisioning, host link, and end-to-end internet connectivity.

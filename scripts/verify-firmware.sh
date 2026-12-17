@@ -103,8 +103,18 @@ PY
 
 if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
     echo "== Inspecting unpacked OpenWrt rootfs contents =="
+    # Verify essential /dev character nodes exist in the SquashFS table before non-root unpack.
+    sq_list=$(unsquashfs -ll "$work/rootfs")
+    for devnode in dev/console dev/null dev/kmsg; do
+        printf '%s\n' "$sq_list" | grep -q "squashfs-root/$devnode$" || {
+            echo "FAIL: missing SquashFS device node: /$devnode" >&2
+            exit 1
+        }
+    done
+
     fs="$work/fs"
-    unsquashfs -q -d "$fs" "$work/rootfs"
+    printf 'dev\n' > "$work/exclude.txt"
+    unsquashfs -q -d "$fs" -ef "$work/exclude.txt" "$work/rootfs"
 
     [[ -L "$fs/etc/config" ]] || { echo "FAIL: /etc/config symlink to /var/config missing" >&2; exit 1; }
 
@@ -140,7 +150,7 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
         echo "FAIL: private key or token leaked inside rootfs" >&2
         exit 1
     fi
-    echo "Rootfs content, recovery scripts, locked account and secret gates passed."
+    echo "Rootfs content, device nodes, recovery scripts, locked account and secret gates passed."
 fi
 
 echo "All firmware verification gates passed."
