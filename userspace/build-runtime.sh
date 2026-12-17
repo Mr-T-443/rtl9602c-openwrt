@@ -47,15 +47,30 @@ for s in libubus libubus-io libubus-obj libubus-sub libubus-req libubus-acl; do
 done
 "$ar" rcs rt-obj/libubus.a rt-obj/ubus_*.o
 
+audit_fail=0
 audit_bin() {
     local bin=$1
-    "$strip" "$bin"
     if mips-linux-uclibc-readelf -l "$bin" | grep -q INTERP; then
         echo "REFUSING: $bin is not statically linked" >&2
         exit 1
     fi
-    isa-audit "$bin"
-    isa-allowlist "$bin"
+    if ! isa-audit "$bin"; then
+        echo "DIAGNOSTIC: offending symbols in unstripped $bin:" >&2
+        mips-linux-uclibc-objdump -d -M mips32 "$bin" | awk '
+            /^[0-9a-f]+ <.*>:/ { fn=$0 }
+            /\t(teq|tne|tge|tlt|teqi|tnei|tgei|tlti|mul|clz|clo|beql|bnel|bltzl|bgezl|blezl|bgtzl)\t/ {
+                print "  " fn
+                print "    " $0
+            }
+        ' | head -n 40 >&2
+        audit_fail=1
+        return 0
+    fi
+    "$strip" "$bin"
+    if ! isa-allowlist "$bin"; then
+        audit_fail=1
+        return 0
+    fi
     local raw xz
     raw=$(stat -c %s "$bin")
     xz=$(xz -9 -c "$bin" | wc -c)
@@ -90,37 +105,7 @@ uhttpd_flags=("${cflags[@]}" "${extra_defs[@]}" -D_FILE_OFFSET_BITS=64 -DHAVE_UB
     "${crypt_lib[@]}" -lm -o rt-bin/uhttpd-mips
 audit_bin rt-bin/uhttpd-mips
 
-echo "=== 4. ucode (threadless uClibc-ng + static fs, math, uci, ubus, uloop modules) ==="
-patch -d ucode -p1 --batch --forward < ../userspace/patches/ucode-static-uclibc.patch
-uc_flags=("${cflags[@]}" -fwrapv -fno-asynchronous-unwind-tables -D_GNU_SOURCE -DNDEBUG
-          -DUCODE_NO_DLOPEN -DUCODE_STATIC_MODULES -DUCODE_NO_MEMSTREAM
-          -DHAVE_PARSE_END -DHAVE_ARRAY_EXT -DHAVE_JSON_UINT64
-          '-DLIB_SEARCH_PATH="/usr/share/ucode/*.uc", "./*.uc"'
-          -Iucode/include -I. -Irt-inc -Iubus -Iuci)
-uc_core=(lexer lib vm chunk vallist compiler source types program platform main)
-for s in "${uc_core[@]}"; do
-    "$cc" "${uc_flags[@]}" -c "ucode/$s.c" -o "rt-obj/uc_$s.o"
-done
-"$cc" "${uc_flags[@]}" -Duc_module_init=uc_module_init_fs -Duc_module_entry=uc_module_entry_fs \
-    -c ucode/lib/fs.c -o rt-obj/uc_mod_fs.o
-"$cc" "${uc_flags[@]}" -Duc_module_init=uc_module_init_math -Duc_module_entry=uc_module_entry_math \
-    -c ucode/lib/math.c -o rt-obj/uc_mod_math.o
-"$cc" "${uc_flags[@]}" -DHAVE_UCI_CONF2DIR \
-    -Duc_module_init=uc_module_init_uci -Duc_module_entry=uc_module_entry_uci \
-    -c ucode/lib/uci.c -o rt-obj/uc_mod_uci.o
-"$cc" "${uc_flags[@]}" -DHAVE_ULOOP_TIMEOUT_REMAINING64 -DHAVE_UBUS_CHANNEL_SUPPORT \
-    -DHAVE_NEW_UBUS_STATUS_CODES -DHAVE_UBUS_FLUSH_REQUESTS -DHAVE_UBUS_NEW_OBJ_CB \
-    -Duc_module_init=uc_module_init_ubus -Duc_module_entry=uc_module_entry_ubus \
-    -c ucode/lib/ubus.c -o rt-obj/uc_mod_ubus.o
-"$cc" "${uc_flags[@]}" -DHAVE_ULOOP_TIMEOUT_REMAINING64 -DHAVE_ULOOP_INTERVAL -DHAVE_ULOOP_SIGNAL \
-    -Duc_module_init=uc_module_init_uloop -Duc_module_entry=uc_module_entry_uloop \
-    -c ucode/lib/uloop.c -o rt-obj/uc_mod_uloop.o
-"$cc" "${uc_flags[@]}" -static -Wl,--gc-sections \
-    rt-obj/uc_*.o rt-obj/libubus.a rt-obj/libuci.a rt-obj/libubox-full.a json-build/libjson-c.a \
-    -lm -o rt-bin/ucode-mips
-audit_bin rt-bin/ucode-mips
-
-echo "=== 5. procd (+ init, askfirst, udevtrigger, upgraded) ==="
+echo "=== 4. procd (+ init, askfirst, udevtrigger, upgraded) ==="
 procd_flags=("${cflags[@]}" -DHAS_UDEBUG
              '-DEARLY_PATH="/usr/sbin:/sbin:/usr/bin:/bin"'
              -Iprocd -I. -Irt-inc -Ilibubox -Iubus -Iuci)
@@ -154,6 +139,41 @@ audit_bin rt-bin/udevtrigger-mips
     procd/upgraded/upgraded.c procd/watchdog.c \
     rt-obj/libubox-full.a -lm -o rt-bin/upgraded-mips
 audit_bin rt-bin/upgraded-mips
+
+echo "=== 5. ucode (threadless uClibc-ng + static fs, math, uci, ubus, uloop modules) ==="
+patch -d ucode -p1 --batch --forward < ../userspace/patches/ucode-static-uclibc.patch
+uc_flags=("${cflags[@]}" -fwrapv -fno-asynchronous-unwind-tables -D_GNU_SOURCE -DNDEBUG
+          -DUCODE_NO_DLOPEN -DUCODE_STATIC_MODULES -DUCODE_NO_MEMSTREAM
+          -DHAVE_PARSE_END -DHAVE_ARRAY_EXT -DHAVE_JSON_UINT64
+          '-DLIB_SEARCH_PATH="/usr/share/ucode/*.uc", "./*.uc"'
+          -Iucode/include -I. -Irt-inc -Iubus -Iuci)
+uc_core=(lexer lib vm chunk vallist compiler source types program platform main)
+for s in "${uc_core[@]}"; do
+    "$cc" "${uc_flags[@]}" -c "ucode/$s.c" -o "rt-obj/uc_$s.o"
+done
+"$cc" "${uc_flags[@]}" -Duc_module_init=uc_module_init_fs -Duc_module_entry=uc_module_entry_fs \
+    -c ucode/lib/fs.c -o rt-obj/uc_mod_fs.o
+"$cc" "${uc_flags[@]}" -Duc_module_init=uc_module_init_math -Duc_module_entry=uc_module_entry_math \
+    -c ucode/lib/math.c -o rt-obj/uc_mod_math.o
+"$cc" "${uc_flags[@]}" -DHAVE_UCI_CONF2DIR \
+    -Duc_module_init=uc_module_init_uci -Duc_module_entry=uc_module_entry_uci \
+    -c ucode/lib/uci.c -o rt-obj/uc_mod_uci.o
+"$cc" "${uc_flags[@]}" -DHAVE_ULOOP_TIMEOUT_REMAINING64 -DHAVE_UBUS_CHANNEL_SUPPORT \
+    -DHAVE_NEW_UBUS_STATUS_CODES -DHAVE_UBUS_FLUSH_REQUESTS -DHAVE_UBUS_NEW_OBJ_CB \
+    -Duc_module_init=uc_module_init_ubus -Duc_module_entry=uc_module_entry_ubus \
+    -c ucode/lib/ubus.c -o rt-obj/uc_mod_ubus.o
+"$cc" "${uc_flags[@]}" -DHAVE_ULOOP_TIMEOUT_REMAINING64 -DHAVE_ULOOP_INTERVAL -DHAVE_ULOOP_SIGNAL \
+    -Duc_module_init=uc_module_init_uloop -Duc_module_entry=uc_module_entry_uloop \
+    -c ucode/lib/uloop.c -o rt-obj/uc_mod_uloop.o
+"$cc" "${uc_flags[@]}" -static -Wl,--gc-sections \
+    rt-obj/uc_*.o rt-obj/libubus.a rt-obj/libuci.a rt-obj/libubox-full.a json-build/libjson-c.a \
+    -lm -o rt-bin/ucode-mips
+audit_bin rt-bin/ucode-mips
+
+if [[ "$audit_fail" -ne 0 ]]; then
+    echo "REFUSING: one or more runtime binaries failed Lexra ISA audit." >&2
+    exit 1
+fi
 
 echo "=== Runtime build complete ==="
 ls -lh rt-bin/

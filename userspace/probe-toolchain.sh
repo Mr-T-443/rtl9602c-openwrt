@@ -12,14 +12,19 @@ echo "Sysroot: $sysroot"
 echo "=== Sysroot libraries ==="
 find "$sysroot" -maxdepth 3 \( -name '*.a' -o -name '*.so*' -o -name 'ld-*' \) | sort
 
-echo "=== Shared runtime library ISA audit and size ==="
-for so in "$sysroot/lib/ld-uClibc-1.0.59.so" "$sysroot/lib/libuClibc-1.0.59.so"; do
-    if [[ -f "$so" ]]; then
-        isa-audit "$so"
-        isa-allowlist "$so"
-        raw=$(stat -c %s "$so")
-        xz=$(xz -9 -c "$so" | wc -c)
-        printf '  %-24s raw=%7d bytes  xz-9=%7d bytes\n' "$(basename "$so")" "$raw" "$xz"
+echo "=== Shared and static runtime library ISA audit ==="
+for lib in "$sysroot/lib/ld-uClibc-1.0.59.so" "$sysroot/lib/libuClibc-1.0.59.so" \
+           "$sysroot/usr/lib/libm.a" "$sysroot/usr/lib/libcrypt.a" "$sysroot/usr/lib/libdl.a"; do
+    if [[ -f "$lib" ]]; then
+        if ! isa-audit "$lib"; then
+            echo "  [WARN] $lib failed isa-audit; offending instructions:"
+            mips-linux-uclibc-objdump -d -M mips32 "$lib" | grep -E '^[0-9a-f]+ <|\bteq\b|\btne\b|\bmul\b|\bclz\b|\bbeql\b|\bbnel\b' | grep -B 1 -E '\bteq\b|\btne\b|\bmul\b|\bclz\b|\bbeql\b|\bbnel\b' | head -n 30 || true
+        else
+            isa-allowlist "$lib" || true
+        fi
+        raw=$(stat -c %s "$lib")
+        xz=$(xz -9 -c "$lib" | wc -c)
+        printf '  %-24s raw=%7d bytes  xz-9=%7d bytes\n' "$(basename "$lib")" "$raw" "$xz"
     fi
 done
 
