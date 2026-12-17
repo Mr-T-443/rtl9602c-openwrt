@@ -168,6 +168,9 @@ printf '%s -- %s\n' "$VERSION" "$(date -u -d "@$SOURCE_DATE_EPOCH" '+%a %d %b %Y
 } > "$STAGE/etc/odi-build"
 
 "$ODI/image/gen-root-account.sh" "$STAGE" "$OUT_DIR" "$VERSION" locked
+# Allow optional post-boot LuCI/root shadow password on /var/config/shadow without
+# unlocking ROOT_PW=locked by default (absent shadow falls back to root:!: in /etc/passwd).
+ln -sf /etc/config/shadow "$STAGE/etc/shadow"
 
 echo "== Running RLX5281 ISA audit + allowlist over EVERY ELF in staged rootfs =="
 elves=()

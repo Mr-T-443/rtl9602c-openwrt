@@ -14,7 +14,13 @@ write_atomic() {
 
 while :; do
 	if [ -x /bin/diag ]; then
-		timeout 5 /bin/diag -c "pon get transceiver all" 2>/dev/null | \
+		printf '%s\n' \
+			"pon get transceiver temperature" \
+			"pon get transceiver voltage" \
+			"pon get transceiver bias-current" \
+			"pon get transceiver tx-power" \
+			"pon get transceiver rx-power" | \
+			timeout 5 /bin/diag 2>/dev/null | \
 			grep -E '^(Temperature|Voltage|Bias Current|Tx Power|Rx Power):' | \
 			write_atomic /var/run/xpon-ddm || true
 	fi
