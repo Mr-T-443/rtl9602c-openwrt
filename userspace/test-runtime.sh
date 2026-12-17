@@ -86,14 +86,14 @@ uc_out=$(qemu-mips-static ./rt-bin/ucode-mips -e '
   import { sin } from "math";
   import { cursor } from "uci";
   import { entityencode } from "html";
-  import { urlencode } from "lucihttp";
+  import { urlencode, ENCODE_FULL } from "lucihttp";
   import { uname } from "luci.core";
   const c = cursor("/etc/config");
   const mode = c.get("xpon", "fixture", "mode");
   const hl = trim(readfile("'"$work"'/sys/module/odi_switch/parameters/host_link"));
   const rendered = render(function(m) { printf("R:%s", m); }, mode);
   const enc = entityencode("<a>");
-  const uenc = urlencode("a b");
+  const uenc = urlencode("a b", ENCODE_FULL);
   const sys = uname().sysname;
   printf("%s|%s|%d|%s|%s|%s|%s\n", mode, hl, sin(0), rendered, enc, uenc, sys);
 ')

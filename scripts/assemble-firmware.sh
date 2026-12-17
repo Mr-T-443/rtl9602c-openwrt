@@ -47,7 +47,7 @@ mkdir -p "$STAGE"/{bin,sbin,lib,etc,dev,proc,sys,var,mnt,root,usr/bin,usr/sbin,u
 echo "== Staging BusyBox + ODI base skeleton =="
 install -m 755 "$BUSYBOX" "$STAGE/bin/busybox"
 DIAG_IMG=$("$ODI/toolchain/image.sh" diag)
-applets=$(docker run --rm -v "$STAGE/bin/busybox:/bb:ro" "$DIAG_IMG" qemu-mips-static /bb --list)
+applets=$(docker run --rm -v "$STAGE/bin/busybox:/busybox:ro" "$DIAG_IMG" qemu-mips-static /busybox --list)
 [[ -n "$applets" ]] || die "busybox --list returned empty"
 for a in $applets; do
     [[ "$a" = busybox ]] && continue
@@ -64,6 +64,7 @@ cp -a "$ODI/rootfs/skeleton/." "$STAGE/"
 chmod 755 "$STAGE"/etc/init.d/* "$STAGE"/etc/scripts/*
 rm -rf "$STAGE/tmp"
 ln -s /var/tmp "$STAGE/tmp"
+[[ -L "$STAGE/etc/config" ]] || die "expected /etc/config symlink to /var/config from ODI skeleton"
 
 echo "== Building and installing ODI register replay tables (GPON + EPON) =="
 mkdir -p "$STAGE/lib/firmware/odi"
@@ -131,9 +132,10 @@ fi
 
 echo "== Applying OpenWrt service overlay and inittab integration =="
 cp -a "$ROOT/rootfs/openwrt/." "$STAGE/"
-chmod 755 "$STAGE"/etc/scripts/svc-*.sh
-cp "$LUCI_SRC/modules/luci-base/root/etc/config/luci" "$STAGE/etc/config/luci"
-printf "\nconfig internal themes\n\toption Bootstrap '/luci-static/bootstrap'\n" >> "$STAGE/etc/config/luci"
+chmod 755 "$STAGE"/etc/scripts/svc-*.sh "$STAGE/etc/scripts/seed-openwrt-config.sh"
+cp "$LUCI_SRC/modules/luci-base/root/etc/config/luci" "$STAGE/etc/openwrt-defaults/luci"
+printf "\nconfig internal themes\n\toption Bootstrap '/luci-static/bootstrap'\n" >> "$STAGE/etc/openwrt-defaults/luci"
+[[ -L "$STAGE/etc/config" ]] || die "/etc/config symlink was unexpectedly replaced"
 
 # Replace ODI confd/metricsd respawn entries with OpenWrt ubusd/rpcd/procd/uhttpd/xpon-telemetry.
 sed -i \
@@ -142,6 +144,9 @@ sed -i \
     "$STAGE/etc/inittab"
 rm -f "$STAGE/etc/scripts/svc-confd.sh" "$STAGE/etc/scripts/svc-metricsd.sh"
 cat >> "$STAGE/etc/inittab" <<'EOF'
+
+# Seed missing OpenWrt UCI defaults into /etc/config (/var/config) before starting daemons
+::wait:/etc/scripts/seed-openwrt-config.sh
 
 # OpenWrt management runtime (replaces ODI confd/metricsd while preserving ODI PON + recovery)
 ::respawn:/etc/scripts/svc-ubusd.sh

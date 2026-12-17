@@ -106,6 +106,8 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
     fs="$work/fs"
     unsquashfs -q -d "$fs" "$work/rootfs"
 
+    [[ -L "$fs/etc/config" ]] || { echo "FAIL: /etc/config symlink to /var/config missing" >&2; exit 1; }
+
     required_files=(
         bin/busybox sbin/init sbin/dropbearmulti sbin/ip
         bin/nv bin/diag bin/omcid bin/oamd
@@ -115,6 +117,9 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
         www/luci-static/resources/view/status/xpon.js
         www/luci-static/resources/view/status/include/25_xpon.js
         etc/init.d/rcS etc/init.d/rcS.pon etc/inittab
+        etc/openwrt-defaults/luci etc/openwrt-defaults/rpcd
+        etc/openwrt-defaults/system etc/openwrt-defaults/uhttpd etc/openwrt-defaults/xpon
+        etc/scripts/seed-openwrt-config.sh
         etc/scripts/slot-state.sh etc/scripts/trial-guard.sh etc/scripts/safe-mode.sh
         etc/scripts/pon-mode.sh etc/scripts/svc-ubusd.sh etc/scripts/svc-rpcd.sh
         etc/scripts/svc-procd.sh etc/scripts/svc-uhttpd.sh
