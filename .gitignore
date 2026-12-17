@@ -1,0 +1,14 @@
+/build/
+/out/
+/downloads/
+/openwrt/
+/private/
+/backups/
+.env*
+*.bin
+*.img
+*.tar*
+*.key
+*.pem
+*.log
+__pycache__/
