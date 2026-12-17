@@ -12,6 +12,7 @@ cp -a "$generic/files/." "$tree/"
 for group in backport pending hack; do
     "$ow/scripts/patch-kernel.sh" "$tree" "$generic/$group-6.18"
 done
+cp port/rtl9602c/patches-6.18/*.patch "$odi/kernel/618/patches/"
 # The ODI kernel builder applies the platform patches and overlay after this step.
 make -C "$odi" kernel
 out="$odi/build/kernel-618"

@@ -28,7 +28,7 @@ jobs:
           make defconfig
           grep -Fx CONFIG_TARGET_rtl9602c=y .config
           grep -F 'CONFIG_CPU_TYPE="rlx5281"' .config
-          grep -E '^CONFIG_TARGET_OPTIMIZATION=.*-march=mips1' .config
+          grep -E '^CONFIG_TARGET_OPTIMIZATION=.*-march=mips2 -mdivide-breaks' .config
       - name: Check OpenWrt generic patches with the ODI kernel and toolchain
         if: ${{ !cancelled() && hashFiles('build/openwrt/target/linux/rtl9602c/Makefile') != '' }}
         run: scripts/kernel-smoke.sh

@@ -14,6 +14,6 @@ test ! -e "$ow/package/luci-app-xpon"
 cp -R port/rtl9602c "$target"
 cp -R "$odi/kernel/extra" "$target/files"
 find "$target/files" -name README.md -type f -delete
-cp -R "$odi/kernel/618/patches" "$target/patches-6.18"
+cp "$odi"/kernel/618/patches/*.patch "$target/patches-6.18/"
 grep -E '^(CONFIG_|# CONFIG_)' "$odi/kernel/618/config" > "$target/config-6.18"
 cp -R package/luci-app-xpon "$ow/package/"

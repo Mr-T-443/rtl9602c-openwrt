@@ -1,0 +1,19 @@
+OpenWrt generic patch 421 looks up cmdline partitions in the device tree.
+The RTL8686 board file has no tree and of_read_number is not available.
+Keep the original no-match result on this platform.
+
+--- a/drivers/mtd/parsers/cmdlinepart.c
++++ b/drivers/mtd/parsers/cmdlinepart.c
+@@ -320,5 +320,6 @@
+ 				  struct mtd_partition *target_part,
+ 				  struct mtd_partition *fixed_part)
+ {
++#ifdef CONFIG_OF
+ 	struct device_node *mtd_node;
+ 	struct device_node *ofpart_node;
+@@ -375,4 +376,5 @@
++#endif
+ 	return -EINVAL;
+ }
+ 
+ /*
