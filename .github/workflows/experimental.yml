@@ -1,0 +1,44 @@
+name: Experimental EPON and GPON
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/experimental.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  experiment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Fetch reviewed experimental revision
+        run: |
+          git init .
+          git fetch --depth=1 https://github.com/AndreZiviani/odi-oss.git refs/pull/578/head
+          test "$(git rev-parse FETCH_HEAD)" = d37abe14e9552c0c5cc342cc0b50edb5156bda0c
+          git checkout --detach FETCH_HEAD
+      - name: Test EPON boot selection and OAM on host
+        run: |
+          for suite in test/epon_*_test.sh; do
+            bash "$suite"
+          done
+      - name: Cross-compile locked experimental firmware
+        run: make image-all ROOT_PW=locked VERSION=lab-d37abe1
+      - name: Exercise the EPON daemon in QEMU
+        run: make test-epon
+      - name: Report reference partition fit without publishing firmware
+        run: |
+          image=out/image/lab-d37abe1.tar
+          test -s "$image"
+          ! compgen -G 'out/image/root-password*'
+          for part in uImage rootfs; do
+            size=$(tar -xOf "$image" "$part" | wc -c)
+            limit=1359872
+            if [[ "$part" == rootfs ]]; then limit=2572288; fi
+            (( size > 0 && size <= limit ))
+            echo "* $part uses $size of $limit bytes. $((limit-size)) bytes free." >> "$GITHUB_STEP_SUMMARY"
+          done
+          sha256sum "$image" | tee -a "$GITHUB_STEP_SUMMARY"
+          tar -tvf "$image"
