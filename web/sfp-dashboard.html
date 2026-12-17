@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RTL9602C EPON SFP Telemetry</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--bd:#30363d;--fg:#e6edf3;--mut:#8b949e;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--acc:#58a6ff;--c2:#a371f7}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.wrap{max-width:1320px;margin:0 auto;padding:12px}
+.top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:10px 12px;background:var(--card);border:1px solid var(--bd);border-radius:8px;margin-bottom:12px}
+.title{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px}
+.pill{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid var(--bd)}
+.ok{color:var(--ok);border-color:rgba(63,185,80,.5);background:rgba(63,185,80,.12)}
+.warn{color:var(--warn);border-color:rgba(210,153,34,.5);background:rgba(210,153,34,.12)}
+.bad{color:var(--bad);border-color:rgba(248,81,73,.5);background:rgba(248,81,73,.12)}
+.ctrls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+input,select,button{background:#0d1117;color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;font:inherit}
+button{cursor:pointer}
+button:hover{border-color:var(--acc)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:10px;margin-bottom:12px}
+.kpi,.card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:10px 12px}
+.kpi .lbl{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+.kpi .val{font-size:20px;font-weight:700;margin:3px 0}
+.kpi .sub{color:var(--mut);font-size:11px}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px;margin-bottom:12px}
+.card h3{margin:0 0 8px;font-size:12px;color:var(--acc);text-transform:uppercase;letter-spacing:.05em;display:flex;justify-content:space-between}
+canvas{width:100%;height:110px;display:block;background:#090d13;border:1px solid #21262d;border-radius:6px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;margin-bottom:12px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+td,th{padding:3px 4px;border-bottom:1px solid #21262d;text-align:left}
+td:last-child,th:last-child{text-align:right}
+.k{color:var(--mut)}
+.bar{height:8px;background:#21262d;border-radius:4px;overflow:hidden;margin:6px 0}
+.bar>div{height:100%;background:linear-gradient(90deg,var(--acc),var(--c2))}
+details{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:8px 12px}
+summary{cursor:pointer;color:var(--mut)}
+pre{margin:8px 0 0;white-space:pre-wrap;word-break:break-all;font-size:11px;color:#c9d1d9;max-height:200px;overflow:auto}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="title">
+      <span>RTL9602C EPON SFP</span>
+      <span id="pill" class="pill warn">CONNECTING</span>
+      <span id="clock" class="k">--</span>
+    </div>
+    <div class="ctrls">
+      <input id="host" size="22" placeholder="192.168.0.1" title="Telemetry base URL (empty = same origin)">
+      <select id="iv"><option value="1000">1s</option><option value="2000" selected>2s</option><option value="5000">5s</option></select>
+      <button id="pauseBtn">Pause</button>
+      <button id="dlBtn">Export JSONL</button>
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="lbl">Optical RX / TX</div><div class="val" id="kOpt">--</div><div class="sub" id="kOptSub">--</div></div>
+    <div class="kpi"><div class="lbl">Module / SoC Temp</div><div class="val" id="kTmp">--</div><div class="sub" id="kTmpSub">--</div></div>
+    <div class="kpi"><div class="lbl">EPON &amp; OAM</div><div class="val" id="kPon">--</div><div class="sub" id="kPonSub">--</div></div>
+    <div class="kpi"><div class="lbl">PON Throughput</div><div class="val" id="kRate">--</div><div class="sub" id="kRateSub">--</div></div>
+    <div class="kpi"><div class="lbl">CPU / RAM Free</div><div class="val" id="kSys">--</div><div class="sub" id="kSysSub">--</div></div>
+    <div class="kpi"><div class="lbl">SNTP Sync</div><div class="val" id="kNtp">--</div><div class="sub" id="kNtpSub">--</div></div>
+  </div>
+
+  <div class="charts">
+    <div class="card"><h3><span>Optical Power (dBm)</span><span class="k" id="cOptLeg">RX / TX</span></h3><canvas id="cOpt" width="420" height="110"></canvas></div>
+    <div class="card"><h3><span>PON Throughput (Mbps)</span><span class="k" id="cRateLeg">DL / UL</span></h3><canvas id="cRate" width="420" height="110"></canvas></div>
+    <div class="card"><h3><span>CPU (%) &amp; Temps (°C)</span><span class="k" id="cSysLeg">CPU / Mod / SoC</span></h3><canvas id="cSys" width="420" height="110"></canvas></div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h3><span>Optical &amp; Laser (SFF-8472)</span><span class="k" id="optBadge">--</span></h3><table id="tOpt"></table></div>
+    <div class="card"><h3><span>EPON MAC &amp; CTC OAM</span><span class="k" id="eponBadge">--</span></h3><table id="tEpon"></table></div>
+    <div class="card"><h3><span>Switch MIB &amp; Host SerDes</span><span class="k" id="swBadge">--</span></h3><table id="tSw"></table></div>
+    <div class="card"><h3><span>System, Slots &amp; SNTP</span><span class="k" id="sysBadge">--</span></h3><div class="bar"><div id="memBar" style="width:0%"></div></div><table id="tSys"></table></div>
+  </div>
+
+  <details><summary>Latest raw JSONL sample (<span id="histCount">0</span> buffered)</summary><pre id="raw">--</pre></details>
+</div>
+<script>
+(function(){
+"use strict";
+const MAX_HIST = 120;
+const ONU_DEFAULT = "http:" + "//192.168.0.1";
+const hist = [];
+let paused = false, timer = null, lastSeq = -1;
+
+const $ = (id) => document.getElementById(id);
+const fmtNum = (v, d) => (v === null || v === undefined || Number.isNaN(v)) ? "--" : Number(v).toFixed(d);
+const fmtBytes = (b) => {
+  const u = ["B","KiB","MiB","GiB","TiB"];
+  let n = Number(b || 0), i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return n.toFixed(i ? 2 : 0) + " " + u[i];
+};
+const fmtUp = (s) => {
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sc = s % 60;
+  return (d ? d + "d " : "") + String(h).padStart(2,"0") + ":" + String(m).padStart(2,"0") + ":" + String(sc).padStart(2,"0");
+};
+
+function defaultBase() {
+  const q = new URLSearchParams(location.search).get("host");
+  if (q) return q.replace(/\/+$/, "");
+  const saved = localStorage.getItem("sfp_telem_host");
+  if (saved) return saved.replace(/\/+$/, "");
+  if (location.protocol.startsWith("http") && (location.hostname === "192.168.0.1" || location.pathname === "/")) return "";
+  return ONU_DEFAULT;
+}
+
+function endpoint(path) {
+  let b = $("host").value.trim().replace(/\/+$/, "");
+  if (b && !/^https?:\/\//.test(b)) b = "http:" + "//" + b;
+  return b + path;
+}
+
+function setPill(cls, txt) {
+  const el = $("pill");
+  el.className = "pill " + cls;
+  el.textContent = txt;
+}
+
+function setRows(id, rows) {
+  $(id).innerHTML = rows.map((r) => "<tr><td class=\"k\">" + r[0] + "</td><td>" + r[1] + "</td></tr>").join("");
+}
+
+function drawSeries(canvasId, seriesList, yMin, yMax) {
+  const c = $(canvasId), ctx = c.getContext("2d");
+  const w = c.width, h = c.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.strokeStyle = "#21262d";
+  ctx.lineWidth = 1;
+  for (let g = 1; g < 4; g++) {
+    const y = Math.round((h * g) / 4) + 0.5;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+  }
+  const span = Math.max(1e-6, yMax - yMin);
+  seriesList.forEach((s) => {
+    const vals = s.vals;
+    if (vals.length < 2) return;
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    let started = false;
+    vals.forEach((v, idx) => {
+      if (v === null || v === undefined) { started = false; return; }
+      const x = (idx / (MAX_HIST - 1)) * (w - 4) + 2;
+      const y = h - 4 - ((Math.min(yMax, Math.max(yMin, v)) - yMin) / span) * (h - 8);
+      if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+    });
+    ctx.stroke();
+  });
+}
+
+function renderCharts() {
+  drawSeries("cOpt", [
+    { color: "#58a6ff", vals: hist.map((x) => x.opt.rx_dbm) },
+    { color: "#3fb950", vals: hist.map((x) => x.opt.tx_dbm) }
+  ], -32, 8);
+  const maxMbps = Math.max(10, ...hist.map((x) => Math.max(x.sw.pon.rx_kbps, x.sw.pon.tx_kbps, x.sw.uni.rx_kbps, x.sw.uni.tx_kbps) / 1000));
+  const ceil = Math.ceil(maxMbps / 10) * 10;
+  drawSeries("cRate", [
+    { color: "#58a6ff", vals: hist.map((x) => (x.sw.pon.ok ? x.sw.pon.rx_kbps : x.sw.uni.tx_kbps) / 1000) },
+    { color: "#a371f7", vals: hist.map((x) => (x.sw.pon.ok ? x.sw.pon.tx_kbps : x.sw.uni.rx_kbps) / 1000) }
+  ], 0, ceil);
+  drawSeries("cSys", [
+    { color: "#3fb950", vals: hist.map((x) => x.sys.cpu.total) },
+    { color: "#d29922", vals: hist.map((x) => x.opt.temp_c) },
+    { color: "#f85149", vals: hist.map((x) => x.opt.soc_c) }
+  ], 0, 100);
+}
+
+function renderKpis(s) {
+  const dl = (s.sw.pon.ok ? s.sw.pon.rx_kbps : s.sw.uni.tx_kbps) / 1000;
+  const ul = (s.sw.pon.ok ? s.sw.pon.tx_kbps : s.sw.uni.rx_kbps) / 1000;
+  $("kOpt").textContent = fmtNum(s.opt.rx_dbm, 2) + " / " + fmtNum(s.opt.tx_dbm, 2) + " dBm";
+  $("kOptSub").textContent = "Bias " + fmtNum(s.opt.bias_ma, 2) + " mA · " + fmtNum(s.opt.volt_v, 3) + " V";
+  $("kTmp").textContent = fmtNum(s.opt.temp_c, 1) + " / " + fmtNum(s.opt.soc_c, 1) + " °C";
+  $("kTmpSub").textContent = "Alarms 0x" + s.opt.alarms.toString(16) + " · Warn 0x" + s.opt.warnings.toString(16);
+  $("kPon").textContent = s.epon.llid_valid ? ("LLID 0x" + s.epon.llid.toString(16)) : (s.epon.signal ? "SYNC" : "NO SIG");
+  $("kPonSub").textContent = "OAM " + s.epon.oam_state + " · CTC " + s.epon.ctc_ver + " · " + s.epon.olt_oui;
+  $("kRate").textContent = fmtNum(dl, 2) + " / " + fmtNum(ul, 2) + " Mbps";
+  $("kRateSub").textContent = "Drops " + (s.sw.uni.drops + s.sw.pon.drops) + " · CRC " + (s.sw.uni.crc_err + s.sw.pon.crc_err);
+  $("kSys").textContent = fmtNum(s.sys.cpu.total, 1) + "% · " + (s.sys.mem.avail_kb / 1024).toFixed(1) + " MiB";
+  $("kSysSub").textContent = "Load " + s.sys.load.join(" ") + " · Up " + fmtUp(s.sys.uptime_s);
+  $("kNtp").textContent = s.ntp.synced ? ("S" + s.ntp.stratum + " · " + s.ntp.off_ms + " ms") : (s.ntp.en ? "WAIT" : "OFF");
+  $("kNtpSub").textContent = s.ntp.server + " · RTT " + s.ntp.rtt_ms + " ms · #" + s.ntp.syncs;
+  $("clock").textContent = s.sys.epoch > 1700000000 ? new Date(s.sys.epoch * 1000).toLocaleString() : ("unsynced +" + fmtUp(s.sys.uptime_s));
+}
+
+const bit = (b) => b ? 1 : 0;
+
+function renderOptTable(o) {
+  $("optBadge").textContent = o.rx_los ? "RX_LOS" : (o.tx_fault ? "TX_FAULT" : "OK");
+  setRows("tOpt", [
+    ["RX Optical Power", fmtNum(o.rx_dbm, 3) + " dBm"],
+    ["TX Optical Power", fmtNum(o.tx_dbm, 3) + " dBm"],
+    ["Laser Bias Current", fmtNum(o.bias_ma, 3) + " mA"],
+    ["Supply Voltage", fmtNum(o.volt_v, 4) + " V"],
+    ["Module / SoC Temp", fmtNum(o.temp_c, 2) + " °C / " + fmtNum(o.soc_c, 1) + " °C"],
+    ["Status Flags", "LOS=" + bit(o.rx_los) + " TXF=" + bit(o.tx_fault) + " TXD=" + bit(o.tx_dis)],
+    ["Alarm / Warn Bits", "0x" + o.alarms.toString(16).padStart(4,"0") + " / 0x" + o.warnings.toString(16).padStart(4,"0")]
+  ]);
+}
+
+function renderEponTable(e) {
+  $("eponBadge").textContent = e.oam_ok ? "OAM COMPLETE" : e.oam_state.toUpperCase();
+  const llid = e.llid_valid ? ("0x" + e.llid.toString(16)) : "none";
+  const fec = (e.fec_us ? "US" : "-") + ":" + (e.fec_ds ? "DS" : "-");
+  setRows("tEpon", [
+    ["Signal / Sync / Laser", bit(e.signal) + " / " + bit(e.rx_sync) + " / " + bit(e.laser) + " (0x" + e.rx_state.toString(16) + ")"],
+    ["LLID / Flows / FEC", llid + " / " + e.flows + " / " + fec],
+    ["OLT OUI / CTC / Auth", e.olt_oui + " / " + e.ctc_ver + " / " + e.auth],
+    ["VLAN Mode", e.vlan_mode],
+    ["Gates / Reports / RX / TX", e.gates_rx + " / " + e.reports_tx + " / " + e.frames_rx + " / " + e.frames_tx],
+    ["Regs / Deregs / LOS / CRC8", e.regs + " / " + e.deregs + " / " + e.los + " / " + e.crc8_err],
+    ["OAM RX/TX · CTC G/S/Unk", e.oam_rx + "/" + e.oam_tx + " · " + e.ctc_get + "/" + e.ctc_set + "/" + e.ctc_get_unk]
+  ]);
+}
+
+function renderSwTable(sw) {
+  $("swBadge").textContent = sw.mode.toUpperCase() + " · " + sw.phase;
+  setRows("tSw", [
+    ["Host Link / Mirror", (sw.host_link ? "UP" : "DOWN") + " / " + sw.mirror + " (pause=" + bit(sw.pause) + ")"],
+    ["UNI (P0) RX / TX Rate", fmtNum(sw.uni.rx_kbps/1000,2) + " / " + fmtNum(sw.uni.tx_kbps/1000,2) + " Mbps"],
+    ["UNI (P0) Total Bytes", fmtBytes(sw.uni.rx_b) + " / " + fmtBytes(sw.uni.tx_b)],
+    ["UNI (P0) Drops / CRC / Disc", sw.uni.drops + " / " + sw.uni.crc_err + " / " + (sw.uni.rx_disc + sw.uni.tx_disc)],
+    ["PON (P2) RX / TX Rate", fmtNum(sw.pon.rx_kbps/1000,2) + " / " + fmtNum(sw.pon.tx_kbps/1000,2) + " Mbps"],
+    ["PON (P2) Total Bytes", fmtBytes(sw.pon.rx_b) + " / " + fmtBytes(sw.pon.tx_b)],
+    ["PON (P2) Drops / CRC / Sym", sw.pon.drops + " / " + sw.pon.crc_err + " / " + sw.pon.sym_err]
+  ]);
+}
+
+function renderSysTable(sys, ntp) {
+  const usedPct = sys.mem.total_kb ? Math.round(((sys.mem.total_kb - sys.mem.avail_kb) * 100) / sys.mem.total_kb) : 0;
+  $("memBar").style.width = usedPct + "%";
+  $("sysBadge").textContent = "SLOT " + sys.slot.running + " (" + usedPct + "% RAM)";
+  setRows("tSys", [
+    ["CPU Total / U / S / SI", fmtNum(sys.cpu.total,1) + "% (" + fmtNum(sys.cpu.user,1) + "/" + fmtNum(sys.cpu.sys,1) + "/" + fmtNum(sys.cpu.softirq,1) + ")"],
+    ["RAM Avail / Free / Cache", (sys.mem.avail_kb/1024).toFixed(1) + " / " + (sys.mem.free_kb/1024).toFixed(1) + " / " + (sys.mem.cached_kb/1024).toFixed(1) + " MiB"],
+    ["Load Avg / Uptime", sys.load.join(" ") + " · " + fmtUp(sys.uptime_s)],
+    ["Firmware", sys.fw],
+    ["Boot Slot (Run/Com/Next)", sys.slot.running + " / " + sys.slot.committed + " / " + sys.slot.next + " (other=" + sys.slot.other_check + ")"],
+    ["SNTP Server / Syncs / Err", ntp.server + " · #" + ntp.syncs + " / err=" + ntp.errs],
+    ["SNTP Offset / RTT / Age", ntp.off_ms + " ms / " + ntp.rtt_ms + " ms / " + ntp.age_s + "s"]
+  ]);
+}
+
+function renderTables(s) {
+  renderOptTable(s.opt);
+  renderEponTable(s.epon);
+  renderSwTable(s.sw);
+  renderSysTable(s.sys, s.ntp);
+}
+
+function pushSample(rawLine) {
+  const s = JSON.parse(rawLine);
+  if (s.seq === lastSeq) return;
+  lastSeq = s.seq;
+  hist.push(s);
+  if (hist.length > MAX_HIST) hist.shift();
+  $("histCount").textContent = String(hist.length);
+  $("raw").textContent = rawLine.trim();
+  renderKpis(s);
+  renderTables(s);
+  renderCharts();
+}
+
+async function poll(path) {
+  if (paused) return;
+  try {
+    const res = await fetch(endpoint(path), { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const txt = (await res.text()).trim();
+    if (txt) txt.split("\n").forEach((ln) => { if (ln.startsWith("{")) pushSample(ln); });
+    setPill("ok", "LIVE #" + lastSeq);
+  } catch (e) {
+    setPill("bad", "OFFLINE");
+  }
+}
+
+function restartTimer() {
+  if (timer) clearInterval(timer);
+  timer = setInterval(() => poll("/telemetry.jsonl"), Number($("iv").value));
+}
+
+$("host").value = defaultBase();
+$("host").addEventListener("change", () => {
+  localStorage.setItem("sfp_telem_host", $("host").value.trim());
+  hist.length = 0; lastSeq = -1;
+  poll("/telemetry.jsonl?history=60");
+});
+$("iv").addEventListener("change", restartTimer);
+$("pauseBtn").addEventListener("click", () => {
+  paused = !paused;
+  $("pauseBtn").textContent = paused ? "Resume" : "Pause";
+  setPill(paused ? "warn" : "ok", paused ? "PAUSED" : ("LIVE #" + lastSeq));
+});
+$("dlBtn").addEventListener("click", () => {
+  const blob = new Blob([hist.map((x) => JSON.stringify(x)).join("\n") + "\n"], { type: "application/x-ndjson" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "sfp-telemetry-" + Date.now() + ".jsonl";
+  a.click();
+});
+
+poll("/telemetry.jsonl?history=60");
+restartTimer();
+})();
+</script>
+</body>
+</html>

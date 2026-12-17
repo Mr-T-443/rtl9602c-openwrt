@@ -19,7 +19,7 @@ jobs:
         run: |
           make test
           for s in scripts/*.sh userspace/*.sh tests/*.sh; do bash -n "$s"; done
-          for s in rootfs/openwrt/etc/scripts/*.sh; do sh -n "$s"; done
+          for s in rootfs/openwrt/etc/scripts/*.sh rootfs/headless-epon/etc/scripts/*.sh; do sh -n "$s"; done
       - name: Exercise verification gates with synthetic images
         run: |
           bash tests/verify.sh

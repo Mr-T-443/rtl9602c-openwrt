@@ -7,6 +7,7 @@ on:
       - 'rootfs/**'
       - 'port/**'
       - 'userspace/**'
+      - 'web/**'
       - 'package/luci-app-xpon/**'
       - 'scripts/reconcile-epon.sh'
       - 'scripts/assemble-firmware.sh'
@@ -98,20 +99,48 @@ jobs:
             apt-get install -y --no-install-recommends cmake
             bash ../userspace/build-uci.sh
             bash ../userspace/build-ubus.sh
-            bash ../userspace/build-runtime.sh'
+            bash ../userspace/build-runtime.sh
+            bash ../userspace/build-sfp-telem.sh'
 
-      - name: Assemble deterministic experimental firmware and enforce all verification gates
+      - name: Exercise sfp-telem-mips under QEMU MIPS (JSONL + embedded HTML + SNTP)
+        run: |
+          img=$(build/odi-reconciled/toolchain/image.sh diag)
+          docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-sfp-telem.sh
+
+      - name: Assemble deterministic firmware profiles (openwrt-luci + headless-epon) and enforce verification gates
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends squashfs-tools
-          ver="openwrt-rtl9602c-exp-$(git rev-parse --short HEAD)"
-          VERSION="$ver" scripts/assemble-firmware.sh
+          sha=$(git rev-parse --short HEAD)
+
+          ver_epon="openwrt-rtl9602c-headless-epon-$sha"
+          PROFILE=headless-epon VERSION="$ver_epon" OUT_DIR=out/firmware-headless-epon scripts/assemble-firmware.sh
+          scripts/verify-firmware.sh --require-locked --require-headless-epon \
+            --system-map build/odi-reconciled/build/kernel-618/System.map \
+            "out/firmware-headless-epon/$ver_epon.tar"
+          cat out/firmware-headless-epon/report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          ver_luci="openwrt-rtl9602c-exp-$sha"
+          PROFILE=openwrt-luci VERSION="$ver_luci" OUT_DIR=out/firmware scripts/assemble-firmware.sh
           scripts/verify-firmware.sh --require-locked --require-openwrt \
             --system-map build/odi-reconciled/build/kernel-618/System.map \
-            "out/firmware/$ver.tar"
+            "out/firmware/$ver_luci.tar"
           cat out/firmware/report.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload experimental unqualified firmware artifact, report and manifest
+      - name: Upload headless-epon lean firmware artifact, report and manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rtl9602c-openwrt-headless-epon
+          path: |
+            out/firmware-headless-epon/openwrt-rtl9602c-headless-epon-*.tar
+            out/firmware-headless-epon/manifest.json
+            out/firmware-headless-epon/report.md
+            out/firmware-headless-epon/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload experimental OpenWrt + LuCI firmware artifact, report and manifest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rtl9602c-openwrt-experimental-unqualified

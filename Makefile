@@ -9,7 +9,7 @@ IMAGE_DIR := $(SOURCE)/out/image
 CHECK := $(CURDIR)/checks/reference.sha256
 
 .PHONY: help download prepare target toolchain kernel userspace pon luci rootfs image \
-        release verify test audit run debug clean ci status install uninstall kill
+        telem image-epon release verify test audit run debug clean ci status install uninstall kill
 
 help:
 	@echo "RTL9602C OpenWrt development targets:"
@@ -25,7 +25,9 @@ help:
 	@echo "  make pon         Run reconciled EPON host tests locally"
 	@echo "  make luci        Validate LuCI XPON backend, overview widget and JS syntax"
 	@echo "  make rootfs      Verify experimental firmware assembly script inputs"
-	@echo "  make image       Assemble and verify the experimental OpenWrt firmware (Docker)"
+	@echo "  make image       Assemble and verify the experimental OpenWrt + LuCI firmware (Docker)"
+	@echo "  make image-epon  Assemble and verify the lean headless-epon + sfp-telem firmware (Docker)"
+	@echo "  make telem       Build (ASan/UBSan + release) and test native C sfp-telem daemon locally"
 	@echo "  make release     Compile unmodified odi-oss v1.21.0 GPON reference (Docker)"
 	@echo "  make verify      Check reference tarball SHA-256 and absence of credential files"
 	@echo "  make ci          Show latest GitHub Actions workflow runs"
@@ -74,6 +76,18 @@ rootfs:
 	bash -n scripts/verify-firmware.sh
 	bash tests/verify-firmware.sh
 
+telem:
+	$(MAKE) -C userspace/sfp-telem clean host-san all
+	python3 tests/test-sfp-telem.py userspace/sfp-telem/sfp-telem-san
+	python3 tests/test-sfp-telem.py userspace/sfp-telem/sfp-telem
+	$(MAKE) -C userspace/sfp-telem clean
+
+image-epon:
+	PROFILE=headless-epon OUT_DIR=out/firmware-headless-epon scripts/assemble-firmware.sh
+	scripts/verify-firmware.sh --require-locked --require-headless-epon \
+		--system-map build/odi-reconciled/build/kernel-618/System.map \
+		out/firmware-headless-epon/openwrt-rtl9602c-headless-epon-*.tar
+
 image:
 	scripts/assemble-firmware.sh
 	scripts/verify-firmware.sh --require-locked --require-openwrt \
@@ -92,7 +106,8 @@ test:
 	grep -Ex '[a-f0-9]{64}  v[0-9]+\.[0-9]+\.[0-9]+\.tar' "$(CHECK)" | cut -c67- | grep -Fx '$(VERSION).tar'
 	git diff --check HEAD
 	for s in scripts/*.sh userspace/*.sh tests/*.sh; do bash -n "$$s"; done
-	for s in rootfs/openwrt/etc/scripts/*.sh; do sh -n "$$s"; done
+	for s in rootfs/openwrt/etc/scripts/*.sh rootfs/headless-epon/etc/scripts/*.sh; do sh -n "$$s"; done
+	$(MAKE) telem
 	python3 tests/xpon.py
 	node tests/view.cjs
 	bash tests/verify-firmware.sh
@@ -100,7 +115,7 @@ test:
 audit: test
 	actionlint
 	@if command -v lizard >/dev/null 2>&1; then \
-		lizard -C 10 userspace/uhttpd_static_plugin.c \
+		lizard -C 10 userspace/uhttpd_static_plugin.c userspace/sfp-telem/*.c \
 			package/luci-app-xpon/files/www/luci-static/resources/view/status/xpon.js \
 			package/luci-app-xpon/files/www/luci-static/resources/view/status/include/25_xpon.js; \
 	fi

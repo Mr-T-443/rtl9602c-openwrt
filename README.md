@@ -56,3 +56,15 @@ Heavy compilation (kernel, BusyBox/Dropbear/iproute2, OpenWrt + LuCI userspace, 
 ## XPON LuCI application
 
 `package/luci-app-xpon` provides a strictly read-only, privacy-sanitized `rpcd` backend (`/usr/libexec/rpcd/xpon`), a dedicated **Status → XPON** view (`view/status/xpon.js`), and a **Status → Overview** include (`view/status/include/25_xpon.js`). It reports GPON `O1`–`O7` state/provisioning/counters, EPON LLID/OAM/FEC/LOS/CDR counters, host link & SerDes mode, optical DDM + SoC hwmon temperature, dual-slot boot/rollback state (`/var/run/odi-slot`), firmware version, and RAM availability without exposing serial numbers, MAC addresses, or subscriber credentials. It explicitly separates optical signal, registration, control-plane provisioning, host link, and end-to-end internet connectivity.
+
+## Headless EPON profile (`PROFILE=headless-epon`) & native C telemetry (`sfp-telem`)
+
+For lean production EPON deployments (keeping A/B dual-slot rollback, watchdog confirmation, `oamd`, `dropbear`, `busybox`, `ip`, `diag`, `nv`, `sdkinit.bin`, and `epon_init.bin`), `PROFILE=headless-epon` strips LuCI, `uhttpd`, `rpcd`, `ucode`, `procd`, `ubusd`, `ubus`, `uci`, `jshn`, GPON-only binaries/blobs (`omcid`, `igmpd`, `gpon_init.bin`, `modload.bin`), and idle `respawn-off.sh` `inittab` slots — replacing the entire web/RPC stack with a single static RLX5281-audited C11 daemon (`userspace/sfp-telem`, compiled with `-Os`, dead-code elimination, `-fomit-frame-pointer`, `-fno-unwind-tables`, `-Wl,-z,noexecstack`, plus toolchain-probed `-flto=auto` and `-fstack-protector-strong`):
+
+* **JSONL telemetry HTTP API (port `80`, non-blocking `poll()`, zero `fork()`, CORS-enabled):**
+  * `GET /telemetry.jsonl` — latest 2-second sample (SFF-8472 optical RX/TX dBm via integer Q30 `log2`, bias mA, voltage, module + SoC die temp, alarm/LOS/TX_FAULT flags, `/proc/odi_epon/status`, privacy-sanitized `/var/run/oamd.status`, Port 0 UNI & Port 2 PON MIB bytes/packets/rates/drops/CRC, CPU breakdown, RAM, load, uptime, cached A/B boot slot, SNTP sync status).
+  * `GET /telemetry.jsonl?history=N` — up to 120 recent 2-second samples from an in-RAM ring buffer (zero flash writes).
+  * `GET /` — serves `web/sfp-dashboard.html` directly from a deterministic gzip-9 C array (`~5.5 KiB` compressed), or host `web/sfp-dashboard.html` on your OpenWrt router (e.g. `/www/sfp.html`) to poll `telemetry.jsonl` every 2 seconds.
+  * `GET /health` — liveness JSON (`{"ok":true,"samples":N}`).
+* **Built-in RFC 4330 SNTPv4 clock sync:** Queries `NTP_SERVER` (default `192.168.0.2:123`, e.g. BPI-R3 `chrony-nts`) on startup and every 15 minutes, stepping via `settimeofday()` on large offsets and slewing via `adjtimex(ADJ_OFFSET_SINGLESHOT)` under 500 ms. Configurable via `/etc/scripts/flash set` (`NTP_SERVER`, `TELEM_PORT`, `TELEM_INTERVAL_MS`).
+* **Local verification:** `make telem` runs ASan/UBSan + release builds against `tests/test-sfp-telem.py` (JSONL schema, fixed-point optics math, privacy MAC-leak guard, HTTP/CORS/gzip, and live mock UDP SNTPv4 server); `make audit` enforces `lizard -C 10`, `actionlint`, and shell syntax across all scripts.

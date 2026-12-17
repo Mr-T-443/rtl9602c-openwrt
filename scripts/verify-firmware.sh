@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Automated firmware verification gate for RTL9602C OpenWrt experimental tarballs.
+# Automated firmware verification gate for RTL9602C OpenWrt tarballs.
 # Refuses oversized partitions, bad headers/checksums, missing binaries/recovery scripts,
-# unlocked/credential-bearing builds, or leaked secrets.
+# unexpected bloat in headless-epon builds, unlocked/credential-bearing builds, or leaked secrets.
 set -euo pipefail
 
 KERNEL_LIMIT=1359872
@@ -11,12 +11,14 @@ tarball=""
 sysmap=""
 require_locked=0
 require_openwrt=0
+require_headless_epon=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --system-map) sysmap=$2; shift 2 ;;
         --require-locked) require_locked=1; shift ;;
         --require-openwrt) require_openwrt=1; shift ;;
+        --require-headless-epon) require_headless_epon=1; shift ;;
         -*) echo "unknown option: $1" >&2; exit 2 ;;
         *) tarball=$1; shift ;;
     esac
@@ -48,7 +50,7 @@ echo "== Checking md5.txt =="
 (cd "$work" && md5sum -c md5.txt)
 
 echo "== Checking uImage header, CRCs and partition limit =="
-python3 - "$work/uImage" "$KERNEL_LIMIT" "$sysmap" <<'PY'
+python3 - "$work/uImage" "$KERNEL_LIMIT" "$sysmap" <<'PY_UIMG'
 import struct, sys, zlib
 
 path, limit = sys.argv[1], int(sys.argv[2])
@@ -82,10 +84,10 @@ if sysmap:
     assert ep == expected_ep, f"uImage entry 0x{ep:08x} != System.map kernel_entry 0x{expected_ep:08x}"
 
 print(f"uImage OK: {len(blob)} / {limit} bytes, load=0x{load:08x}, ep=0x{ep:08x}")
-PY
+PY_UIMG
 
 echo "== Checking rootfs SquashFS superblock and partition limit =="
-python3 - "$work/rootfs" "$ROOTFS_LIMIT" <<'PY'
+python3 - "$work/rootfs" "$ROOTFS_LIMIT" <<'PY_SQ'
 import struct, sys
 
 path, limit = sys.argv[1], int(sys.argv[2])
@@ -99,11 +101,10 @@ assert (maj, min_v) == (4, 0), f"expected squashfs 4.0, got {maj}.{min_v}"
 assert comp_id == 4, f"expected xz compression (4), got {comp_id}"
 assert blk_sz == 262144, f"expected 262144 block size, got {blk_sz}"
 print(f"rootfs OK: {len(blob)} / {limit} bytes, squashfs {maj}.{min_v}, xz, block={blk_sz}")
-PY
+PY_SQ
 
-if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
-    echo "== Inspecting unpacked OpenWrt rootfs contents =="
-    # Verify essential /dev character nodes exist in the SquashFS table before non-root unpack.
+if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 || "$require_headless_epon" -eq 1 ]]; then
+    echo "== Inspecting unpacked rootfs contents =="
     unsquashfs -ll "$work/rootfs" > "$work/sq.list"
     for devnode in dev/console dev/null dev/kmsg; do
         grep -q "squashfs-root/$devnode$" "$work/sq.list" || {
@@ -113,39 +114,77 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
     done
 
     fs="$work/fs"
-    unsquashfs -q -d "$fs" "$work/rootfs" bin sbin usr etc lib www
+    extract_dirs=(bin sbin usr etc lib)
+    [[ "$require_openwrt" -eq 1 ]] && extract_dirs+=(www)
+    unsquashfs -q -d "$fs" "$work/rootfs" "${extract_dirs[@]}"
 
     [[ -L "$fs/etc/config" ]] || { echo "FAIL: /etc/config symlink to /var/config missing" >&2; exit 1; }
 
-    required_files=(
+    common_req=(
         bin/busybox usr/bin/env sbin/init sbin/dropbearmulti sbin/ip
-        bin/nv bin/diag bin/omcid bin/oamd
-        sbin/uci sbin/ubusd bin/ubus usr/bin/jshn
-        sbin/rpcd sbin/procd usr/sbin/uhttpd usr/bin/ucode
-        usr/lib/os-release usr/libexec/syslog-wrapper
-        usr/libexec/rpcd/xpon www/cgi-bin/luci
-        usr/share/ucode/luci/template/admin_status/index.ut
-        www/luci-static/resources/view/status/xpon.js
-        www/luci-static/resources/view/status/include/25_xpon.js
+        bin/nv bin/diag bin/oamd usr/lib/os-release
         etc/init.d/rcS etc/init.d/rcS.pon etc/inittab
-        etc/openwrt-defaults/luci etc/openwrt-defaults/rpcd
-        etc/openwrt-defaults/system etc/openwrt-defaults/uhttpd etc/openwrt-defaults/xpon
-        etc/scripts/seed-openwrt-config.sh
         etc/scripts/slot-state.sh etc/scripts/trial-guard.sh etc/scripts/safe-mode.sh
-        etc/scripts/pon-mode.sh etc/scripts/svc-ubusd.sh etc/scripts/svc-rpcd.sh
-        etc/scripts/svc-procd.sh etc/scripts/svc-uhttpd.sh
-        lib/firmware/odi/sdkinit.bin lib/firmware/odi/modload.bin
-        lib/firmware/odi/gpon_init.bin lib/firmware/odi/epon_init.bin
+        etc/scripts/pon-mode.sh etc/scripts/host-serdes.sh etc/scripts/sfp-host-ddm.sh
+        etc/scripts/flash etc/scripts/network.sh
+        lib/firmware/odi/sdkinit.bin lib/firmware/odi/epon_init.bin
     )
-    for rel in "${required_files[@]}"; do
+    for rel in "${common_req[@]}"; do
         [[ -e "$fs/$rel" ]] || { echo "FAIL: missing required rootfs path: /$rel" >&2; exit 1; }
     done
 
-    # Verify CGI shebang and that every script interpreter exists inside rootfs.
-    head -n 1 "$fs/www/cgi-bin/luci" | grep -Fxq '#!/usr/bin/ucode' || {
-        echo "FAIL: /www/cgi-bin/luci must use #!/usr/bin/ucode" >&2
-        exit 1
-    }
+    if [[ "$require_openwrt" -eq 1 ]]; then
+        luci_req=(
+            bin/omcid sbin/uci sbin/ubusd bin/ubus usr/bin/jshn
+            sbin/rpcd sbin/procd usr/sbin/uhttpd usr/bin/ucode
+            usr/libexec/syslog-wrapper usr/libexec/rpcd/xpon www/cgi-bin/luci
+            usr/share/ucode/luci/template/admin_status/index.ut
+            www/luci-static/resources/view/status/xpon.js
+            www/luci-static/resources/view/status/include/25_xpon.js
+            etc/openwrt-defaults/luci etc/openwrt-defaults/rpcd
+            etc/openwrt-defaults/system etc/openwrt-defaults/uhttpd etc/openwrt-defaults/xpon
+            etc/scripts/seed-openwrt-config.sh etc/scripts/svc-ubusd.sh
+            etc/scripts/svc-rpcd.sh etc/scripts/svc-procd.sh etc/scripts/svc-uhttpd.sh
+            lib/firmware/odi/modload.bin lib/firmware/odi/gpon_init.bin
+        )
+        for rel in "${luci_req[@]}"; do
+            [[ -e "$fs/$rel" ]] || { echo "FAIL: missing required openwrt-luci path: /$rel" >&2; exit 1; }
+        done
+        head -n 1 "$fs/www/cgi-bin/luci" | grep -Fxq '#!/usr/bin/ucode' || {
+            echo "FAIL: /www/cgi-bin/luci must use #!/usr/bin/ucode" >&2
+            exit 1
+        }
+    fi
+
+    if [[ "$require_headless_epon" -eq 1 ]]; then
+        epon_req=(usr/sbin/sfp-telem etc/scripts/svc-sfp-telem.sh)
+        for rel in "${epon_req[@]}"; do
+            [[ -e "$fs/$rel" ]] || { echo "FAIL: missing required headless-epon path: /$rel" >&2; exit 1; }
+        done
+        forbidden=(
+            usr/sbin/uhttpd sbin/rpcd usr/bin/ucode sbin/procd sbin/ubusd bin/ubus
+            sbin/uci usr/bin/jshn bin/omcid bin/igmpd www/cgi-bin/luci
+            lib/firmware/odi/gpon_init.bin lib/firmware/odi/modload.bin
+        )
+        for rel in "${forbidden[@]}"; do
+            if [[ -e "$fs/$rel" ]]; then
+                echo "FAIL: stripped bloat still present in headless-epon rootfs: /$rel" >&2
+                exit 1
+            fi
+        done
+        grep -q 'svc-sfp-telem.sh' "$fs/etc/inittab" || {
+            echo "FAIL: /etc/inittab missing svc-sfp-telem.sh" >&2
+            exit 1
+        }
+        if grep -qE 'svc-(omcid|igmpd|ntpd|confd|metricsd|uhttpd|rpcd|ubusd|procd)\.sh' "$fs/etc/inittab"; then
+            echo "FAIL: idle/stripped service respawn still present in headless-epon /etc/inittab" >&2
+            exit 1
+        fi
+    fi
+
+    scan_dirs=("$fs/etc/scripts" "$fs/etc/init.d")
+    [[ -d "$fs/www/cgi-bin" ]] && scan_dirs+=("$fs/www/cgi-bin")
+    [[ -d "$fs/usr/libexec" ]] && scan_dirs+=("$fs/usr/libexec")
     while IFS= read -r sc; do
         first=$(head -n 1 "$sc" 2>/dev/null || true)
         if [[ "$first" == '#!'/* ]]; then
@@ -156,15 +195,16 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 ]]; then
                 exit 1
             }
         fi
-    done < <(find "$fs/www/cgi-bin" "$fs/usr/libexec" "$fs/etc/scripts" "$fs/etc/init.d" -type f | LC_ALL=C sort)
+    done < <(find "${scan_dirs[@]}" -type f | LC_ALL=C sort)
 
     if [[ "$require_locked" -eq 1 ]]; then
         [[ -f "$fs/etc/odi-keys-only" ]] || { echo "FAIL: /etc/odi-keys-only missing on locked build" >&2; exit 1; }
         grep -q '^root:!:' "$fs/etc/passwd" || { echo "FAIL: root account is not locked in /etc/passwd" >&2; exit 1; }
     fi
 
-    # Privacy/secret leak gate across text files in /etc and /www
-    if grep -rnI -E 'BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE KEY|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}' "$fs/etc" "$fs/www" 2>/dev/null; then
+    sec_dirs=("$fs/etc")
+    [[ -d "$fs/www" ]] && sec_dirs+=("$fs/www")
+    if grep -rnI -E 'BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE KEY|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}' "${sec_dirs[@]}" 2>/dev/null; then
         echo "FAIL: private key or token leaked inside rootfs" >&2
         exit 1
     fi
