@@ -226,7 +226,7 @@ void collect_sys(struct telem_ctx *ctx, struct sys_telem *out)
 	memset(out, 0, sizeof(*out));
 	if (clock_gettime(CLOCK_REALTIME, &wall) == 0 && wall.tv_sec > 0)
 		out->epoch_s = (uint64_t)wall.tv_sec;
-	if (!ctx->meta_loaded)
+	if (!ctx->meta_loaded || ctx->cached_slot_run < 0 || (ctx->seq % 15ULL) == 0ULL)
 		load_static_meta(ctx);
 	update_cpu_pct(ctx, out);
 	parse_meminfo(ctx->root, out);

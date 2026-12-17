@@ -18,6 +18,7 @@
 #define NTP_EPOCH_DELTA     2208988800ULL
 #define SNTP_RETRY_INIT_MS  10000ULL
 #define SNTP_POLL_OK_MS     900000ULL
+#define SNTP_POLL_VERIFY_MS 5000ULL
 #define SNTP_TIMEOUT_MS     3000ULL
 
 static uint32_t read_be32(const uint8_t *p)
@@ -221,6 +222,6 @@ void sntp_on_readable(struct sntp_client *c, uint64_t now_ms)
 	c->st.rtt_ms = (now_ms >= c->tx_mono_ms) ? (uint32_t)(now_ms - c->tx_mono_ms) : 0U;
 	c->st.last_sync_mono_s = now_ms / 1000ULL;
 	c->st.sync_count++;
-	c->next_tx_ms = now_ms + SNTP_POLL_OK_MS;
+	c->next_tx_ms = now_ms + ((off_ms > 10000LL || off_ms < -10000LL) ? SNTP_POLL_VERIFY_MS : SNTP_POLL_OK_MS);
 	apply_clock_offset(off_ms, c->allow_setclock);
 }

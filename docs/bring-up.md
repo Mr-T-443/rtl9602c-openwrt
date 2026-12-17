@@ -51,6 +51,7 @@ Reference 8 MiB SPI NOR dual-slot layout (`k0`/`r0` = `mtd4`/`mtd5`, `k1`/`r1` =
 | `odi-oss v1.21.0` GPON ref | `1,185,404` | `174,468` | `1,413,120` | `1,159,168` |
 | Isolated EPON PR #578 | `1,188,694` | `171,178` | `1,404,928` | `1,167,360` |
 | **Experimental OpenWrt + LuCI + GPON/EPON** | **`1,210,055`** | **`149,817`** | **`2,371,584`** | **`200,704`** |
+| **Headless EPON + `sfp-telem` (`PROFILE=headless-epon`)** | **`1,210,055`** | **`149,817`** | **`1,044,480`** | **`1,527,808`** |
 
 Combined experimental rootfs uncompressed breakdown (`67e61d1`, 19 audited ELF binaries, `19/19` passing `isa-audit` + `isa-allowlist`, SquashFS 4.0 `xz`, `256 KiB` blocks, `ROOT_PW=locked`):
 
@@ -81,6 +82,15 @@ Note on RAM budget: target hardware has 32 MiB DRAM (`~25 MiB` usable after kern
   2. BusyBox `awk` interpreted the escaped hyphen in `clean_token()` (`rpcd/xpon`), stripping `-` from firmware version strings; fixed by placing `-` at the end of the bracket expression (`[^A-Za-z0-9._+/ -]`).
   3. Authenticated `GET /cgi-bin/luci/` and `/admin/status/overview` threw HTTP `500` (`No Lua runtime installed`) because `luci-mod-status/ucode/template/admin_status/index.ut` was omitted from `/usr/share/ucode/luci/`; fixed in `scripts/assemble-firmware.sh`, gated in `scripts/verify-firmware.sh`, and covered by authenticated QEMU CGI assertions in `userspace/test-runtime.sh`.
   4. Fixed five additional authenticated LuCI runtime gaps via `scripts/patch-luci-stage.py` and `rootfs/openwrt/`: BusyBox-compatible `/usr/libexec/syslog-wrapper` (System Log), `luci/sys.uc` `process_list()` parsing for ODI BusyBox `top -bn1` (Processes), atomic SHA-512 `/var/config/shadow` updates in `rpcd/ucode/luci` `setPassword` (Router Password on read-only SquashFS `/etc`), `/usr/lib/os-release` + `/tmp/sysinfo/model` for `procd` `system.board` metadata, and `L.resolveDefault` on `network.interface.dump` in `routes.js` (Routing without `netifd`).
+
+
+### Headless EPON bench verification (`PROFILE=headless-epon`, commit `9f408df`, Slot 1 trial)
+
+* **Footprint & ELF audit:** `uImage` `1,210,055` / `1,359,872` B (`149,817` B spare), SquashFS-xz `rootfs` `1,044,480` / `2,572,288` B (`1,527,808` B spare — 56% smaller than `openwrt-luci`), `7/7` static ELFs (`busybox`, `diag`, `nv`, `oamd`, `dropbearmulti`, `ip`, `sfp-telem`) passing `isa-audit` (`0` RLX5281 traps, `0` FP) + `isa-allowlist`.
+* **Live hardware runtime (32 MiB DRAM):** Booted cleanly via one-shot `sw_tryactive=1` with HiSGMII sync in **1 s**, `trial-guard` watchdog released on two-way TCP management at **18 s**, `safe-mode` boot counter cleared at **60 s**, and **zero** idle `respawn-off.sh` shells.
+* **Measured RAM & CPU:** `MemTotal: 26,752 kB`, `MemFree: 16,072 kB`, `MemAvailable: 15,796 kB`, `Cached: 4,200 kB`, CPU `95%` idle; `sfp-telem` (`92,144 B` static binary) runs at **`464 KiB` RSS** (vs. `~6.4 MiB` RSS for `rpcd` + `uhttpd` + `svc-xpon-telemetry` + idle shells).
+* **Live telemetry & SNTPv4 clock sync:** Confirmed live `/dev/odi_sw` SFF-8472 DDM (`44.39 °C`, `3.232 V`), SoC hwmon (`68.0 °C`), Port 0 UNI & Port 2 PON switch MIB counters, EPON/OAM status, embedded gzipped HTML dashboard (`GET /`), `/telemetry.jsonl` (120-sample in-RAM ring buffer), and automatic Stratum 4 SNTPv4 clock sync from `192.168.0.2:123` on the first UDP packet.
+* **Hardware-discovered polish fixes:** Updated `collect_sys.c` to refresh `/var/run/odi-slot` (RAM tmpfs) once `slot-state.sh` finishes so boot-race slot fields never stick at `-1`, added fast 5 s post-step SNTP verification polling in `sntp.c`, and added HTTP `HEAD` support in `http.c`.
 
 ### Remaining live-line qualification before committing or declaring stable
 

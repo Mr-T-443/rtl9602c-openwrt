@@ -109,7 +109,7 @@ static void set_resp(struct http_client *cl, const char *status, const char *cty
 		     "Content-Type: %s\r\n"
 		     "Content-Length: %zu\r\n"
 		     "Access-Control-Allow-Origin: *\r\n"
-		     "Access-Control-Allow-Methods: GET, OPTIONS\r\n"
+		     "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n"
 		     "Cache-Control: no-store\r\n"
 		     "%s"
 		     "Connection: close\r\n\r\n",
@@ -217,6 +217,7 @@ static void route_get(struct http_client *cl, const struct telem_ring *ring, con
 static void route_request(struct http_client *cl, const struct telem_ring *ring)
 {
 	char method[12] = "", path[128] = "";
+	bool is_head;
 
 	if (sscanf(cl->rbuf, "%11s %127s", method, path) != 2) {
 		set_resp(cl, "400 Bad Request", "text/plain", "", "bad request\n", 12, false);
@@ -226,11 +227,14 @@ static void route_request(struct http_client *cl, const struct telem_ring *ring)
 		set_resp(cl, "204 No Content", "text/plain", "", "", 0, false);
 		return;
 	}
-	if (strcmp(method, "GET") != 0) {
+	is_head = (strcmp(method, "HEAD") == 0);
+	if (!is_head && strcmp(method, "GET") != 0) {
 		set_resp(cl, "405 Method Not Allowed", "text/plain", "", "method\n", 7, false);
 		return;
 	}
 	route_get(cl, ring, path);
+	if (is_head)
+		cl->wlen = 0;
 }
 
 static void client_step_read(struct http_client *cl, const struct telem_ring *ring, uint64_t now_ms)

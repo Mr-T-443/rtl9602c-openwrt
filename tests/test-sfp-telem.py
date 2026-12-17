@@ -237,6 +237,8 @@ def main() -> int:
             assert st == 200 and json.loads(body.decode())["ok"] is True
             st, hdrs, _ = http_get(http_port, "/telemetry.jsonl", method="OPTIONS")
             assert st == 204 and hdrs.get("access-control-allow-origin") == "*"
+            st, hdrs, body = http_get(http_port, "/", method="HEAD")
+            assert st == 200 and hdrs.get("content-encoding") == "gzip" and body == b""
             st, _, _ = http_get(http_port, "/nonexistent")
             assert st == 404
             print("  [PASS] /health, CORS OPTIONS, 404 negative check")
