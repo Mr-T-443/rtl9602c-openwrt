@@ -28,13 +28,15 @@ jobs:
           cp -R package/luci-app-xpon sdk/package/
           cd sdk
           echo 'src-git luci https://github.com/openwrt/luci.git^75a306df84a020c57a631ef5b4c02ace56d93387' > feeds.conf
-          ./scripts/feeds update luci
-          ./scripts/feeds install luci-base
+          echo 'src-git base https://github.com/openwrt/openwrt.git^981c978eff636fc7d81f0ed17b00e2a6317c949a' >> feeds.conf
+          echo 'src-git packages https://github.com/openwrt/packages.git^093d551675b1119a06ef224d419905e8d6b2af1a' >> feeds.conf
+          ./scripts/feeds update -a
+          ./scripts/feeds install lua luasrcdiet rpcd luci-base
       - name: Package architecture-independent LuCI files
         working-directory: sdk
         run: |
           make defconfig
-          make package/luci-app-xpon/compile V=s
+          make -j3 package/luci-app-xpon/compile V=s
           mkdir ../artifact
           find bin -type f -name 'luci-app-xpon-*.apk' -exec cp {} ../artifact/ \;
           cd ../artifact
