@@ -14,4 +14,5 @@ printf '/* Release defaults */\n' > uci/uci_config.h
 mips-linux-uclibc-strip uci-mips
 mips-linux-uclibc-readelf -h uci-mips
 isa-audit uci-mips
+isa-allowlist uci-mips
 stat -c 'UCI executable: %s bytes' uci-mips

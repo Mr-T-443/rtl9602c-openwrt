@@ -1,0 +1,108 @@
+Guard thread-local storage for threadless uClibc-ng and allow static built-in
+ucode modules (fs, math, uci, ubus, uloop) without dlopen().
+
+diff --git a/lib.c b/lib.c
+index 79ae3bb..9de79ca 100644
+--- a/lib.c
++++ b/lib.c
+@@ -33,7 +33,9 @@
+ #include <math.h>
+ #include <time.h>
+ #include <limits.h>
++#ifndef UCODE_NO_DLOPEN
+ #include <dlfcn.h>
++#endif
+ #include <libgen.h>
+ #include <unistd.h>
+ #include <arpa/inet.h>
+@@ -2934,6 +2936,12 @@ uc_printf(uc_vm_t *vm, size_t nargs)
+ static bool
+ uc_require_so(uc_vm_t *vm, const char *path, uc_value_t **res)
+ {
++#ifdef UCODE_NO_DLOPEN
++	(void)vm;
++	(void)path;
++	(void)res;
++	return false;
++#else
+ 	void (*init)(uc_vm_t *, uc_value_t *);
+ 	uc_value_t *scope;
+ 	struct stat st;
+@@ -2968,8 +2976,50 @@ uc_require_so(uc_vm_t *vm, const char *path, uc_value_t **res)
+ 	*res = scope;
+ 
+ 	return true;
++#endif
+ }
+ 
++#ifdef UCODE_STATIC_MODULES
++extern void uc_module_init_fs(uc_vm_t *vm, uc_value_t *scope);
++extern void uc_module_init_math(uc_vm_t *vm, uc_value_t *scope);
++extern void uc_module_init_uci(uc_vm_t *vm, uc_value_t *scope);
++extern void uc_module_init_ubus(uc_vm_t *vm, uc_value_t *scope);
++extern void uc_module_init_uloop(uc_vm_t *vm, uc_value_t *scope);
++
++static bool
++uc_require_static_module(uc_vm_t *vm, const char *name, uc_value_t **res)
++{
++	static const struct {
++		const char *name;
++		void (*init)(uc_vm_t *, uc_value_t *);
++	} builtins[] = {
++		{ "fs", uc_module_init_fs },
++		{ "math", uc_module_init_math },
++		{ "uci", uc_module_init_uci },
++		{ "ubus", uc_module_init_ubus },
++		{ "uloop", uc_module_init_uloop },
++	};
++	uc_value_t *modtable = ucv_property_get(uc_vm_scope_get(vm), "modules");
++	bool found = false;
++	size_t i;
++
++	*res = ucv_get(ucv_object_get(modtable, name, &found));
++	if (found)
++		return true;
++
++	for (i = 0; i < ARRAY_SIZE(builtins); i++) {
++		if (strcmp(name, builtins[i].name) != 0)
++			continue;
++		*res = ucv_object_new(vm);
++		builtins[i].init(vm, *res);
++		ucv_object_add(modtable, name, ucv_get(*res));
++		return true;
++	}
++
++	return false;
++}
++#endif
++
+ static uc_value_t *
+ uc_loadfile(uc_vm_t *vm, size_t nargs);
+ 
+@@ -3125,6 +3175,10 @@ uc_require_library(uc_vm_t *vm, uc_value_t *nameval, bool module_mode)
+ 		return NULL;
+ 
+ 	name = ucv_string_get(nameval);
++#ifdef UCODE_STATIC_MODULES
++	if (uc_require_static_module(vm, name, &res))
++		return res;
++#endif
+ 	search = ucv_property_get(uc_vm_scope_get(vm), "REQUIRE_SEARCH_PATH");
+ 
+ 	if (ucv_type(search) != UC_ARRAY) {
+diff --git a/types.c b/types.c
+index f06dce6..02b6fee 100644
+--- a/types.c
++++ b/types.c
+@@ -4396,7 +4396,11 @@ uc_search_path_init(uc_search_path_t *search_path)
+ }
+ 
+ 
++#if defined(__UCLIBC__) && !defined(__UCLIBC_HAS_TLS__)
++static uc_thread_context_t *tls_ctx;
++#else
+ static __thread uc_thread_context_t *tls_ctx;
++#endif
+ 
+ uc_thread_context_t *
+ uc_thread_context_get(void)

@@ -3,15 +3,15 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['userspace/**', '.github/workflows/userspace.yml']
+    paths: ['userspace/**', 'package/luci-app-xpon/**', '.github/workflows/userspace.yml']
 permissions:
   contents: read
 jobs:
   uci:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Fetch OpenWrt sources and pinned ODI toolchain definitions
@@ -20,13 +20,21 @@ jobs:
           cd build
           fetch() {
             git init "$1"
-            git -C "$1" fetch --depth=1 "https://github.com/openwrt/$1.git" "$2"
-            git -C "$1" checkout --detach "$2"
+            git -C "$1" fetch --depth=1 "$2" "$3"
+            git -C "$1" checkout --detach "$3"
           }
-          fetch uci 74f6277aabffc943d026f406df57c22595134c42
-          fetch libubox 184418767364cacbab01525b533a8717d5e117e1
-          fetch ubus faa929a7e720815e972768ce1bb04c4e572a1332
-      - name: Cross-compile and audit instructions
+          fetch uci https://github.com/openwrt/uci.git 74f6277aabffc943d026f406df57c22595134c42
+          fetch libubox https://github.com/openwrt/libubox.git 184418767364cacbab01525b533a8717d5e117e1
+          fetch ubus https://github.com/openwrt/ubus.git faa929a7e720815e972768ce1bb04c4e572a1332
+          fetch rpcd https://github.com/openwrt/rpcd.git 469d7852316ef692805396d8af744ec43604b842
+          fetch uhttpd https://github.com/openwrt/uhttpd.git 93b05e0b65d91c23c5aa8fdde378df1f174ec71d
+          fetch ucode https://github.com/ucode-lang/ucode.git fda347dd78e9e5be0bc52ec64ee8b99103ee4cbe
+          fetch procd https://github.com/openwrt/procd.git e9c33ebee813ec41021537ec912969db541d8665
+      - name: Probe pinned ODI uClibc-ng toolchain capabilities
+        run: |
+          img=$(build/odi-oss/toolchain/image.sh oss)
+          docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/probe-toolchain.sh
+      - name: Cross-compile and audit UCI
         run: |
           img=$(build/odi-oss/toolchain/image.sh oss)
           docker run --rm -v "$PWD:/src" -w /src/build "$img" bash ../userspace/build-uci.sh
@@ -34,7 +42,7 @@ jobs:
         run: |
           img=$(build/odi-oss/toolchain/image.sh diag)
           docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-uci.sh
-      - name: Cross-compile the OpenWrt RPC daemon and client
+      - name: Cross-compile and audit ubus, ubusd and OpenWrt runtime
         run: |
           curl -fsSL --retry 3 https://github.com/json-c/json-c/releases/download/json-c-0.19-20260627/json-c-0.19-nodoc.tar.gz -o json.tar.gz
           echo '704927172443309a8efeb162060bb215548e1286e5568514007dd2cc35a0a164  json.tar.gz' | sha256sum -c -
@@ -44,8 +52,35 @@ jobs:
           docker run --rm -v "$PWD:/src" -w /src/build "$img" bash -ec '
             apt-get update -qq
             apt-get install -y --no-install-recommends cmake
-            bash ../userspace/build-ubus.sh'
+            bash ../userspace/build-ubus.sh
+            bash ../userspace/build-runtime.sh'
       - name: Connect a MIPS client to the MIPS daemon under QEMU
         run: |
           img=$(build/odi-oss/toolchain/image.sh diag)
           docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-ubus.sh
+      - name: Exercise rpcd, uhttpd, ucode, jshn and procd end-to-end under QEMU
+        run: |
+          img=$(build/odi-oss/toolchain/image.sh diag)
+          docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-runtime.sh
+      - name: Measure compressed SquashFS footprint of OpenWrt runtime binaries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends squashfs-tools
+          stage=$(mktemp -d)
+          cp build/uci-mips build/ubusd-mips build/ubus-mips build/rt-bin/* "$stage/"
+          mksquashfs "$stage" build/openwrt-runtime.sqsh -comp xz -b 262144 -noappend -all-root -no-progress
+          sq_size=$(stat -c %s build/openwrt-runtime.sqsh)
+          raw_total=$(du -sb "$stage" | cut -f1)
+          echo "OpenWrt runtime binaries: raw=$raw_total bytes, squashfs(xz,256K)=$sq_size bytes"
+          {
+            echo "### OpenWrt Lexra runtime footprint"
+            echo "| Binary | Raw bytes | xz -9 bytes |"
+            echo "| --- | ---: | ---: |"
+            for f in "$stage"/*; do
+              printf '| `%s` | %d | %d |\n' "$(basename "$f")" "$(stat -c %s "$f")" "$(xz -9 -c "$f" | wc -c)"
+            done
+            echo ""
+            echo "* Combined SquashFS (`xz`, `256 KiB` block): \`$sq_size\` bytes (raw \`$raw_total\` bytes)"
+            echo "* Experimental EPON rootfs spare on reference 2,572,288-byte slot: \`1,167,360\` bytes"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -rf "$stage"

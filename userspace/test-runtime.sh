@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# End-to-end QEMU MIPS runtime test:
+#   jshn, ucode (fs/math/uci/ubus), ubusd, rpcd (+ luci-app-xpon backend + ACLs),
+#   uhttpd (static HTTP + /ubus JSON-RPC + unauthorized ACL denial), and procd.
+set -euo pipefail
+
+socket=/tmp/ubus-rt.sock
+work=$(mktemp -d)
+pids=()
+cleanup() {
+    for p in "${pids[@]:-}"; do
+        kill "$p" 2>/dev/null || true
+    done
+    wait 2>/dev/null || true
+    rm -rf -- "$work" "$socket"
+}
+trap cleanup EXIT
+
+# Prepare synthetic procfs/sysfs fixtures and install the real luci-app-xpon rpcd backend.
+mkdir -p "$work/proc/odi_epon" "$work/proc/odi_gpon" "$work/sys/module/odi_switch/parameters" \
+         "$work/www" /usr/libexec/rpcd /usr/share/rpcd/acl.d /var/run/rpcd /etc/config
+cat > "$work/proc/odi_epon/status" <<'EOF'
+mode epon
+active 1
+signal 1
+llid 0 valid 0 llid 0x0000 mac 00:00:00:00:00:00 flows 0
+llid 1 valid 0 llid 0x0000 mac 00:00:00:00:00:00 flows 0
+llid 2 valid 1 llid 0x1234 mac PRIVATE flows 1
+llid 3 valid 0 llid 0x0000 mac 00:00:00:00:00:00 flows 0
+llid 4 valid 0 llid 0x0000 mac 00:00:00:00:00:00 flows 0
+llid 5 valid 0 llid 0x0000 mac 00:00:00:00:00:00 flows 0
+llid 6 valid 0 llid 0x0000 mac 00:00:00:00:00:00 flows 0
+llid 7 valid 0 llid 0x0000 mac 00:00:00:00:00:00 flows 0
+EOF
+printf 'state 5 (O5)\nsn PRIVATE\n' > "$work/proc/odi_gpon/status"
+printf '1\n' > "$work/sys/module/odi_switch/parameters/host_link"
+
+sed -e "s|/proc/odi_epon/status|$work/proc/odi_epon/status|g" \
+    -e "s|/proc/odi_gpon/status|$work/proc/odi_gpon/status|g" \
+    -e "s|/sys/module/odi_switch/parameters/host_link|$work/sys/module/odi_switch/parameters/host_link|g" \
+    ../package/luci-app-xpon/files/usr/libexec/rpcd/xpon > /usr/libexec/rpcd/xpon
+chmod 755 /usr/libexec/rpcd/xpon
+
+cp rpcd/unauthenticated.json /usr/share/rpcd/acl.d/unauthenticated.json
+cp ../package/luci-app-xpon/files/usr/share/rpcd/acl.d/luci-app-xpon.json /usr/share/rpcd/acl.d/luci-app-xpon.json
+
+printf "config test 'fixture'\n\toption mode 'EPON'\n" > /etc/config/xpon
+printf '<h1>RTL9602C OpenWrt</h1>\n' > "$work/www/index.html"
+
+echo "=== 1. jshn under QEMU MIPS ==="
+jshn_out=$(qemu-mips-static ./rt-bin/jshn-mips -r '{"mode":"EPON","host":"up"}')
+printf '%s\n' "$jshn_out" | grep -F "json_add_string 'mode' 'EPON';"
+printf '%s\n' "$jshn_out" | grep -F "json_add_string 'host' 'up';"
+
+echo "=== 2. ucode core + static fs/math/uci under QEMU MIPS ==="
+uc_out=$(qemu-mips-static ./rt-bin/ucode-mips -e '
+  import { readfile } from "fs";
+  import { sin } from "math";
+  import { cursor } from "uci";
+  const c = cursor("/etc/config");
+  const mode = c.get("xpon", "fixture", "mode");
+  const hl = trim(readfile("'"$work"'/sys/module/odi_switch/parameters/host_link"));
+  printf("%s|%s|%d\n", mode, hl, sin(0));
+')
+echo "ucode output: $uc_out"
+test "$uc_out" = "EPON|1|0"
+
+echo "=== 3. ubusd + rpcd + real luci-app-xpon backend under QEMU MIPS ==="
+qemu-mips-static ./ubusd-mips -s "$socket" &
+pids+=($!)
+for _ in $(seq 1 50); do
+    [[ -S "$socket" ]] && break
+    sleep 0.1
+done
+test -S "$socket"
+
+qemu-mips-static ./rt-bin/rpcd-mips -s "$socket" &
+pids+=($!)
+
+ubus_cli() {
+    timeout 10 qemu-mips-static ./ubus-mips -s "$socket" -t 5 "$@"
+}
+for _ in $(seq 1 50); do
+    if ubus_cli list 2>/dev/null | grep -qx 'xpon'; then break; fi
+    sleep 0.1
+done
+ubus_list=$(ubus_cli list)
+echo "$ubus_list"
+for obj in session uci file rpc-sys xpon; do
+    printf '%s\n' "$ubus_list" | grep -qx "$obj"
+done
+
+xpon_json=$(ubus_cli call xpon status)
+echo "ubus call xpon status: $xpon_json"
+printf '%s\n' "$xpon_json" | grep -F '"mode": "EPON"'
+printf '%s\n' "$xpon_json" | grep -F '"state": "valid LLID"'
+printf '%s\n' "$xpon_json" | grep -F '"host": "up"'
+! printf '%s\n' "$xpon_json" | grep -F 'PRIVATE'
+
+echo "=== 4. ucode static ubus module calling rpcd xpon ==="
+uc_ubus=$(qemu-mips-static ./rt-bin/ucode-mips -e '
+  import { connect } from "ubus";
+  const conn = connect("'"$socket"'");
+  const res = conn.call("xpon", "status");
+  printf("%s:%s\n", res.mode, res.state);
+')
+echo "ucode ubus result: $uc_ubus"
+test "$uc_ubus" = "EPON:valid LLID"
+
+echo "=== 5. procd non-PID-1 service/system ubus registration under QEMU MIPS ==="
+qemu-mips-static ./rt-bin/procd-mips -s "$socket" -S &
+pids+=($!)
+for _ in $(seq 1 50); do
+    if ubus_cli list 2>/dev/null | grep -qx 'system'; then break; fi
+    sleep 0.1
+done
+ubus_cli list | grep -qx 'system'
+ubus_cli list | grep -qx 'service'
+sys_info=$(ubus_cli call system info)
+echo "procd system info: $sys_info"
+printf '%s\n' "$sys_info" | grep -F '"uptime":'
+ubus_cli call service list | grep -F '{'
+
+echo "=== 6. uhttpd static HTTP + /ubus JSON-RPC + ACL boundary under QEMU MIPS ==="
+port=18080
+qemu-mips-static ./rt-bin/uhttpd-mips -f -p "127.0.0.1:$port" -h "$work/www" -u /ubus -U "$socket" &
+pids+=($!)
+
+http_req() {
+    local method=$1 path=$2 body=${3:-}
+    exec 3<>"/dev/tcp/127.0.0.1/$port"
+    if [[ -n "$body" ]]; then
+        printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' \
+            "$method" "$path" "${#body}" "$body" >&3
+    else
+        printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' "$method" "$path" >&3
+    fi
+    cat <&3
+    exec 3>&-
+}
+
+for _ in $(seq 1 50); do
+    if http_req GET /index.html 2>/dev/null | grep -q 'RTL9602C OpenWrt'; then break; fi
+    sleep 0.1
+done
+index_resp=$(http_req GET /index.html)
+printf '%s\n' "$index_resp" | grep -F '200 OK'
+printf '%s\n' "$index_resp" | grep -F 'RTL9602C OpenWrt'
+
+# Unauthenticated session MUST be denied access to xpon.status (code 6 = UBUS_STATUS_PERMISSION_DENIED).
+denied_resp=$(http_req POST /ubus '{"jsonrpc":"2.0","id":1,"method":"call","params":["00000000000000000000000000000000","xpon","status",{}]}')
+echo "Unauthenticated /ubus xpon.status: $denied_resp"
+printf '%s\n' "$denied_resp" | grep -F '"result":[6]'
+
+# Create a real session via ubus, grant only luci-app-xpon read ACL, then call via HTTP /ubus.
+sid=$(ubus_cli call session create '{"timeout":60}' | sed -n 's/.*"ubus_rpc_session": "\([0-9a-f]*\)".*/\1/p')
+test -n "$sid"
+ubus_cli call session grant "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"ubus\",\"objects\":[[\"xpon\",\"status\"]]}"
+ok_resp=$(http_req POST /ubus "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"call\",\"params\":[\"$sid\",\"xpon\",\"status\",{}]}")
+echo "Authorized /ubus xpon.status: $ok_resp"
+printf '%s\n' "$ok_resp" | grep -F '"mode":"EPON"'
+printf '%s\n' "$ok_resp" | grep -F '"state":"valid LLID"'
+! printf '%s\n' "$ok_resp" | grep -F 'PRIVATE'
+
+# Verify read-only ACL boundary: session granted only xpon.status cannot call uci.set.
+uci_denied=$(http_req POST /ubus "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"call\",\"params\":[\"$sid\",\"uci\",\"set\",{\"config\":\"xpon\"}]}")
+echo "Least-privilege /ubus uci.set: $uci_denied"
+printf '%s\n' "$uci_denied" | grep -F '"result":[6]'
+
+echo "All OpenWrt MIPS runtime tests passed under QEMU."

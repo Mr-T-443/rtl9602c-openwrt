@@ -21,6 +21,7 @@ link() {
     "$cc" "${args[@]}" -static -Wl,--gc-sections "$@" libubox.a json-build/libjson-c.a -lm -o "$bin"
     mips-linux-uclibc-strip "$bin"
     isa-audit "$bin"
+    isa-allowlist "$bin"
     stat -c '%n %s bytes' "$bin"
 }
 link ubusd-mips ubus/ubusd{,_proto,_id,_obj,_event,_acl,_monitor,_main}.c

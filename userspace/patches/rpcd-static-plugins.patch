@@ -1,0 +1,55 @@
+Allow rpcd to register compiled-in file and rpc-sys plugins without dlopen()
+on static uClibc-ng builds, while keeping /usr/libexec/rpcd executable plugins.
+
+diff --git a/plugin.c b/plugin.c
+index 4e8fdd4..f065a92 100644
+--- a/plugin.c
++++ b/plugin.c
+@@ -483,6 +483,20 @@ static const struct rpc_daemon_ops ops = {
+ 	.exec_timeout       = &rpc_exec_timeout,
+ };
+ 
++#ifdef STATIC_PLUGINS
++extern struct rpc_plugin rpc_file_plugin;
++extern struct rpc_plugin rpc_sys_plugin;
++
++static int
++rpc_plugin_register_static(struct ubus_context *ctx, struct rpc_plugin *p)
++{
++	if (!p || !p->init)
++		return UBUS_STATUS_NOT_FOUND;
++
++	list_add(&p->list, &plugins);
++	return p->init(&ops, ctx);
++}
++#else
+ static int
+ rpc_plugin_register_library(struct ubus_context *ctx, const char *path)
+ {
+@@ -507,6 +521,7 @@ rpc_plugin_register_library(struct ubus_context *ctx, const char *path)
+ 
+ 	return p->init(&ops, ctx);
+ }
++#endif
+ 
+ int rpc_plugin_api_init(struct ubus_context *ctx)
+ {
+@@ -532,6 +547,10 @@ int rpc_plugin_api_init(struct ubus_context *ctx)
+ 		closedir(d);
+ 	}
+ 
++#ifdef STATIC_PLUGINS
++	rv |= rpc_plugin_register_static(ctx, &rpc_file_plugin);
++	rv |= rpc_plugin_register_static(ctx, &rpc_sys_plugin);
++#else
+ 	if ((d = opendir(RPC_LIBRARY_DIRECTORY)) != NULL)
+ 	{
+ 		while ((e = readdir(d)) != NULL)
+@@ -547,6 +566,7 @@ int rpc_plugin_api_init(struct ubus_context *ctx)
+ 
+ 		closedir(d);
+ 	}
++#endif
+ 
+ 	return rv;
+ }
