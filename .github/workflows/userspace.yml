@@ -1,0 +1,35 @@
+name: Lexra userspace
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['userspace/**', '.github/workflows/userspace.yml']
+permissions:
+  contents: read
+jobs:
+  uci:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch OpenWrt sources and pinned ODI toolchain definitions
+        run: |
+          make download
+          cd build
+          fetch() {
+            git init "$1"
+            git -C "$1" fetch --depth=1 "https://github.com/openwrt/$1.git" "$2"
+            git -C "$1" checkout --detach "$2"
+          }
+          fetch uci 74f6277aabffc943d026f406df57c22595134c42
+          fetch libubox 184418767364cacbab01525b533a8717d5e117e1
+      - name: Cross-compile and audit instructions
+        run: |
+          img=$(build/odi-oss/toolchain/image.sh oss)
+          docker run --rm -v "$PWD:/src" -w /src/build "$img" bash ../userspace/build-uci.sh
+      - name: Exercise configuration persistence on emulated MIPS
+        run: |
+          img=$(build/odi-oss/toolchain/image.sh diag)
+          docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-uci.sh
