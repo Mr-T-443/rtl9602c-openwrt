@@ -19,3 +19,7 @@ jobs:
         run: make test
       - name: Exercise verification with synthetic images
         run: bash tests/verify.sh
+      - name: Check status privacy, mode changes and offline recovery
+        run: |
+          python3 tests/xpon.py
+          node tests/view.cjs
