@@ -9,7 +9,9 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#ifdef HAVE_ADJTIMEX
 #include <sys/timex.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -133,30 +135,43 @@ void sntp_tick(struct sntp_client *c, uint64_t now_ms)
 		sntp_send(c, now_ms);
 }
 
-static void apply_clock_offset(int64_t off_ms, bool allow_set)
+static void step_clock_ms(int64_t off_ms)
 {
 	struct timeval now_tv;
-	struct timex tx;
 	int64_t target_us;
 
+	if (gettimeofday(&now_tv, NULL) != 0)
+		return;
+	target_us = (int64_t)now_tv.tv_sec * 1000000LL +
+		    (int64_t)now_tv.tv_usec + off_ms * 1000LL;
+	if (target_us < 0)
+		return;
+	now_tv.tv_sec = (time_t)(target_us / 1000000LL);
+	now_tv.tv_usec = (suseconds_t)(target_us % 1000000LL);
+	(void)settimeofday(&now_tv, NULL);
+}
+
+static void apply_clock_offset(int64_t off_ms, bool allow_set)
+{
 	if (!allow_set)
 		return;
 	if (off_ms > 500LL || off_ms < -500LL) {
-		if (gettimeofday(&now_tv, NULL) != 0)
-			return;
-		target_us = (int64_t)now_tv.tv_sec * 1000000LL +
-			    (int64_t)now_tv.tv_usec + off_ms * 1000LL;
-		if (target_us < 0)
-			return;
-		now_tv.tv_sec = (time_t)(target_us / 1000000LL);
-		now_tv.tv_usec = (suseconds_t)(target_us % 1000000LL);
-		(void)settimeofday(&now_tv, NULL);
+		step_clock_ms(off_ms);
 		return;
 	}
-	memset(&tx, 0, sizeof(tx));
-	tx.modes = ADJ_OFFSET_SINGLESHOT;
-	tx.offset = (long)(off_ms * 1000LL);
-	(void)adjtimex(&tx);
+#ifdef HAVE_ADJTIMEX
+	{
+		struct timex tx;
+
+		memset(&tx, 0, sizeof(tx));
+		tx.modes = ADJ_OFFSET_SINGLESHOT;
+		tx.offset = (long)(off_ms * 1000LL);
+		(void)adjtimex(&tx);
+	}
+#else
+	if (off_ms > 50LL || off_ms < -50LL)
+		step_clock_ms(off_ms);
+#endif
 }
 
 static bool sntp_reply_valid(const struct sntp_client *c, const uint8_t *pkt, ssize_t n)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cross-compile sfp-telem (JSONL telemetry + embedded HTML + SNTP client)
-# for Lexra RLX5281 with size/cache optimization, optional LTO/SSP probing,
-# and mandatory isa-audit + isa-allowlist verification.
+# for Lexra RLX5281 with size/cache optimization, toolchain capability probes,
+# and mandatory isa-audit + isa-allowlist verification. Zero Python dependency.
 set -euo pipefail
 export PATH=/opt/oss/bin:$PATH
 
@@ -13,7 +13,7 @@ cc=mips-linux-uclibc-gcc
 strip=mips-linux-uclibc-strip
 
 mkdir -p sfp-telem-build
-python3 "$SRC_DIR/embed_html.py" "$HTML_FILE" sfp-telem-build/dashboard_gz.h
+sh "$SRC_DIR/embed_html.sh" "$HTML_FILE" sfp-telem-build/dashboard_gz.h
 
 cflags=(
     -std=c11 -Os
@@ -27,9 +27,15 @@ cflags=(
 )
 ldflags=(-static -Wl,--gc-sections -Wl,--build-id=none -Wl,-z,noexecstack)
 
-# Probe safe LTO and stack-protector support on the pinned uClibc-ng toolchain.
 probe_c="sfp-telem-build/probe.c"
 printf '#include <string.h>\nint main(int c, char **v){char b[16]; if(c>1) memcpy(b,v[1],4); return b[0]&0;}\n' > "$probe_c"
+
+# Probe adjtimex() availability in pinned uClibc-ng sysroot.
+printf '#include <sys/timex.h>\nint main(void){struct timex t; t.modes=ADJ_OFFSET_SINGLESHOT; return adjtimex(&t);}\n' > sfp-telem-build/p_tx.c
+if "$cc" "${cflags[@]}" sfp-telem-build/p_tx.c "${ldflags[@]}" -o sfp-telem-build/p_tx 2>/dev/null; then
+    cflags+=(-DHAVE_ADJTIMEX)
+    echo "sfp-telem: enabled -DHAVE_ADJTIMEX"
+fi
 
 if "$cc" "${cflags[@]}" -flto=auto "$probe_c" "${ldflags[@]}" -flto=auto -o sfp-telem-build/p_lto 2>/dev/null \
    && isa-audit sfp-telem-build/p_lto >/dev/null 2>&1 \
@@ -45,7 +51,7 @@ if "$cc" "${cflags[@]}" -fstack-protector-strong "$probe_c" "${ldflags[@]}" -o s
     cflags+=(-fstack-protector-strong)
     echo "sfp-telem: enabled -fstack-protector-strong"
 fi
-rm -f sfp-telem-build/probe.c sfp-telem-build/p_lto sfp-telem-build/p_ssp
+rm -f sfp-telem-build/probe.c sfp-telem-build/p_tx.c sfp-telem-build/p_tx sfp-telem-build/p_lto sfp-telem-build/p_ssp
 
 srcs=(
     "$SRC_DIR/main.c"
