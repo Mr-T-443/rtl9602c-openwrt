@@ -236,8 +236,8 @@ else
 INITTAB_EPON
 
     if grep -q 'oamd) echo oamd ;;' "$STAGE/etc/init.d/services"; then
-        sed -i 's|oamd) echo oamd ;;|oamd) echo oamd ;;\n\tsfp-telem) echo sfp-telem ;;|' "$STAGE/etc/init.d/services"
-        sed -i 's|{syslogd|klogd|ntpd|metricsd|confd|dropbear|omcid|oamd}|{syslogd|klogd|dropbear|oamd|sfp-telem}|' "$STAGE/etc/init.d/services"
+        sed -i 's#oamd) echo oamd ;;#oamd) echo oamd ;;\n\tsfp-telem) echo sfp-telem ;;#' "$STAGE/etc/init.d/services"
+        sed -i 's#{syslogd|klogd|ntpd|metricsd|confd|dropbear|omcid|oamd}#{syslogd|klogd|dropbear|oamd|sfp-telem}#' "$STAGE/etc/init.d/services"
     fi
 fi
 
