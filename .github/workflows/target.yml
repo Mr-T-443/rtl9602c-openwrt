@@ -1,0 +1,34 @@
+name: RTL9602C target bring-up
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['port/**', 'scripts/*.sh', '.github/workflows/target.yml']
+permissions:
+  contents: read
+jobs:
+  port:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare target with pinned platform sources
+        run: |
+          make download
+          git init build/openwrt
+          git -C build/openwrt fetch --depth=1 https://github.com/openwrt/openwrt.git 3bff3809f0dfe21d480188157b0b9213deff0799
+          git -C build/openwrt checkout --detach FETCH_HEAD
+          scripts/stage-target.sh
+      - name: Check OpenWrt target selection and compiler flags
+        working-directory: build/openwrt
+        run: |
+          printf 'CONFIG_TARGET_rtl9602c=y\n' > .config
+          make defconfig
+          grep -Fx CONFIG_TARGET_rtl9602c=y .config
+          grep -F 'CONFIG_CPU_TYPE="rlx5281"' .config
+          grep -E '^CONFIG_TARGET_OPTIMIZATION=.*-march=mips1' .config
+      - name: Check OpenWrt generic patches with the ODI kernel and toolchain
+        if: ${{ !cancelled() && hashFiles('build/openwrt/target/linux/rtl9602c/Makefile') != '' }}
+        run: scripts/kernel-smoke.sh
