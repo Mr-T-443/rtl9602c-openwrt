@@ -1,8 +1,8 @@
-Guard thread-local storage for threadless uClibc-ng and allow static built-in
-ucode modules (fs, math, uci, ubus, uloop) without dlopen().
+Guard thread-local storage for threadless uClibc-ng, add tmpfile() fallback
+for open_memstream()/fmemopen(), and support static built-in ucode modules.
 
 diff --git a/lib.c b/lib.c
-index 79ae3bb..9de79ca 100644
+index 79ae3bb..e83e297 100644
 --- a/lib.c
 +++ b/lib.c
 @@ -33,7 +33,9 @@
@@ -90,6 +90,73 @@ index 79ae3bb..9de79ca 100644
  	search = ucv_property_get(uc_vm_scope_get(vm), "REQUIRE_SEARCH_PATH");
  
  	if (ucv_type(search) != UC_ARRAY) {
+@@ -4174,7 +4228,11 @@ uc_render(uc_vm_t *vm, size_t nargs)
+ 	FILE *mem, *prev;
+ 	size_t len = 0;
+ 
++#ifdef UCODE_NO_MEMSTREAM
++	mem = tmpfile();
++#else
+ 	mem = open_memstream((char **)&ustr, &len);
++#endif
+ 
+ 	if (!mem)
+ 		goto out;
+@@ -4197,7 +4255,26 @@ uc_render(uc_vm_t *vm, size_t nargs)
+ 
+ 	/* restore previous VM output */
+ 	vm->output = prev;
++#ifdef UCODE_NO_MEMSTREAM
++	if (fflush(mem) != 0 || fseek(mem, 0, SEEK_END) != 0)
++		goto out;
++	{
++		long pos = ftell(mem);
++		if (pos < (long)sizeof(*ustr))
++			goto out;
++		len = (size_t)pos;
++	}
++	ustr = xalloc(len + 1);
++	rewind(mem);
++	if (fread(ustr, 1, len, mem) != len)
++		goto out;
++	((char *)ustr)[len] = '\0';
++	fclose(mem);
++	mem = NULL;
++#else
+ 	fclose(mem);
++	mem = NULL;
++#endif
+ 
+ 	/* update uc_string_t length */
+ 	ustr->length = len - sizeof(*ustr);
+diff --git a/source.c b/source.c
+index a237d6f..8c50661 100644
+--- a/source.c
++++ b/source.c
+@@ -93,8 +93,23 @@ uc_source_new_file(const char *path)
+ uc_source_t *
+ uc_source_new_buffer(const char *name, char *buf, size_t len)
+ {
++#ifdef UCODE_NO_MEMSTREAM
++	FILE *fp = tmpfile();
++	uc_source_t *src;
++
++	if (!fp)
++		return NULL;
++
++	if (len > 0 && fwrite(buf, 1, len, fp) != len) {
++		fclose(fp);
++		return NULL;
++	}
++
++	rewind(fp);
++#else
+ 	FILE *fp = fmemopen(buf, len, "rb");
+ 	uc_source_t *src;
++#endif
+ 
+ 	if (!fp)
+ 		return NULL;
 diff --git a/types.c b/types.c
 index f06dce6..02b6fee 100644
 --- a/types.c

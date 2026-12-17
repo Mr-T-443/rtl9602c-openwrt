@@ -93,7 +93,7 @@ audit_bin rt-bin/uhttpd-mips
 echo "=== 4. ucode (threadless uClibc-ng + static fs, math, uci, ubus, uloop modules) ==="
 patch -d ucode -p1 --batch --forward < ../userspace/patches/ucode-static-uclibc.patch
 uc_flags=("${cflags[@]}" -fwrapv -fno-asynchronous-unwind-tables -D_GNU_SOURCE -DNDEBUG
-          -DUCODE_NO_DLOPEN -DUCODE_STATIC_MODULES
+          -DUCODE_NO_DLOPEN -DUCODE_STATIC_MODULES -DUCODE_NO_MEMSTREAM
           -DHAVE_PARSE_END -DHAVE_ARRAY_EXT -DHAVE_JSON_UINT64
           '-DLIB_SEARCH_PATH="/usr/share/ucode/*.uc", "./*.uc"'
           -Iucode/include -I. -Irt-inc -Iubus -Iuci)
