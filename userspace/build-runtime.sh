@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile the minimal OpenWrt userspace runtime (jshn, rpcd, uhttpd, ucode, procd)
+# Cross-compile the minimal OpenWrt userspace runtime (jshn, rpcd, uhttpd, procd, ucode)
 # with the pinned Lexra RLX5281 uClibc-ng toolchain and audit every ELF.
 set -euo pipefail
 export PATH=/opt/oss/bin:$PATH
@@ -25,7 +25,7 @@ rm -rf rt-obj rt-bin rt-inc
 mkdir -p rt-obj rt-bin rt-inc/json-c
 cp json-c/*.h json-build/*.h rt-inc/json-c/
 
-# Build full static support archives: libubox, libuci, libubus.
+# Build full static support archives: libubox, libuci, libubus, libudebug.
 ubox_inc=(-I. -Irt-inc -Ijson-c -Ijson-build)
 ubox_srcs=(avl avl-cmp base64 blob blobmsg blobmsg_json json_script kvlist md5
            runqueue safe_list udebug udebug-remote ulog uloop usock ustream
@@ -46,6 +46,11 @@ for s in libubus libubus-io libubus-obj libubus-sub libubus-req libubus-acl; do
     "$cc" "${cflags[@]}" "${ubox_inc[@]}" -Iubus "${ubus_defs[@]}" -c "ubus/$s.c" -o "rt-obj/ubus_$s.o"
 done
 "$ar" rcs rt-obj/libubus.a rt-obj/ubus_*.o
+
+for s in lib lib-pcap; do
+    "$cc" "${cflags[@]}" "${ubox_inc[@]}" -Iubus -Iudebug -c "udebug/$s.c" -o "rt-obj/udebug_$s.o"
+done
+"$ar" rcs rt-obj/libudebug.a rt-obj/udebug_*.o
 
 audit_fail=0
 audit_bin() {
@@ -108,7 +113,7 @@ audit_bin rt-bin/uhttpd-mips
 echo "=== 4. procd (+ init, askfirst, udevtrigger, upgraded) ==="
 procd_flags=("${cflags[@]}" -DHAS_UDEBUG
              '-DEARLY_PATH="/usr/sbin:/sbin:/usr/bin:/bin"'
-             -Iprocd -I. -Irt-inc -Ilibubox -Iubus -Iuci)
+             -Iprocd -Iudebug -I. -Irt-inc -Iubus -Iuci)
 procd_srcs=(procd signal state hotplug-dispatch inittab rcS ubus system sysupgrade
             watchdog plug/coldplug plug/hotplug initd/mkdev
             service/service service/instance service/validate service/trigger service/watch service/vrf
@@ -118,13 +123,13 @@ for s in "${procd_srcs[@]}"; do
     "$cc" "${procd_flags[@]}" -c "procd/$s.c" -o "$out"
 done
 "$cc" "${procd_flags[@]}" -static -Wl,--gc-sections \
-    rt-obj/procd_*.o rt-obj/libubus.a rt-obj/libuci.a rt-obj/libubox-full.a json-build/libjson-c.a \
-    -lm -o rt-bin/procd-mips
+    rt-obj/procd_*.o rt-obj/libudebug.a rt-obj/libubus.a rt-obj/libuci.a \
+    rt-obj/libubox-full.a json-build/libjson-c.a -lm -o rt-bin/procd-mips
 audit_bin rt-bin/procd-mips
 
 "$cc" "${procd_flags[@]}" -static -Wl,--gc-sections \
     procd/initd/{init,early,preinit,mkdev}.c procd/{sysupgrade,watchdog}.c procd/utils/utils.c \
-    rt-obj/libubus.a rt-obj/libubox-full.a json-build/libjson-c.a -lm -o rt-bin/init-mips
+    rt-obj/libudebug.a rt-obj/libubus.a rt-obj/libubox-full.a json-build/libjson-c.a -lm -o rt-bin/init-mips
 audit_bin rt-bin/init-mips
 
 "$cc" "${procd_flags[@]}" -static -Wl,--gc-sections \

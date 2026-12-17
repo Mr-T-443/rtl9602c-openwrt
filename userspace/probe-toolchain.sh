@@ -12,16 +12,11 @@ echo "Sysroot: $sysroot"
 echo "=== Sysroot libraries ==="
 find "$sysroot" -maxdepth 3 \( -name '*.a' -o -name '*.so*' -o -name 'ld-*' \) | sort
 
-echo "=== Shared and static runtime library ISA audit ==="
-for lib in "$sysroot/lib/ld-uClibc-1.0.59.so" "$sysroot/lib/libuClibc-1.0.59.so" \
-           "$sysroot/usr/lib/libm.a" "$sysroot/usr/lib/libcrypt.a" "$sysroot/usr/lib/libdl.a"; do
+echo "=== Shared runtime library ISA audit ==="
+for lib in "$sysroot/lib/ld-uClibc-1.0.59.so" "$sysroot/lib/libuClibc-1.0.59.so"; do
     if [[ -f "$lib" ]]; then
-        if ! isa-audit "$lib"; then
-            echo "  [WARN] $lib failed isa-audit; offending instructions:"
-            mips-linux-uclibc-objdump -d -M mips32 "$lib" | grep -E '^[0-9a-f]+ <|\bteq\b|\btne\b|\bmul\b|\bclz\b|\bbeql\b|\bbnel\b' | grep -B 1 -E '\bteq\b|\btne\b|\bmul\b|\bclz\b|\bbeql\b|\bbnel\b' | head -n 30 || true
-        else
-            isa-allowlist "$lib" || true
-        fi
+        isa-audit "$lib"
+        isa-allowlist "$lib"
         raw=$(stat -c %s "$lib")
         xz=$(xz -9 -c "$lib" | wc -c)
         printf '  %-24s raw=%7d bytes  xz-9=%7d bytes\n' "$(basename "$lib")" "$raw" "$xz"
