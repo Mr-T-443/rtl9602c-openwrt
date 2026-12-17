@@ -1,6 +1,25 @@
 Guard thread-local storage for threadless uClibc-ng, add tmpfile() fallback
-for open_memstream()/fmemopen(), and support static built-in ucode modules.
+for open_memstream()/fmemopen(), and support static built-in ucode modules
+for both import and require().
 
+diff --git a/compiler.c b/compiler.c
+index 85b3026..e8702ac 100644
+--- a/compiler.c
++++ b/compiler.c
+@@ -4707,6 +4707,13 @@ uc_compiler_is_dynlink_module(uc_compiler_t *compiler, const char *name, const c
+ 		if (!strcmp(dynlink_list->entries[i], name))
+ 			return true;
+ 
++#ifdef UCODE_STATIC_MODULES
++	if (!strcmp(name, "fs") || !strcmp(name, "math") ||
++	    !strcmp(name, "uci") || !strcmp(name, "ubus") ||
++	    !strcmp(name, "uloop"))
++		return true;
++#endif
++
+ 	if (!path)
+ 		return false;
+ 
 diff --git a/lib.c b/lib.c
 index 79ae3bb..e83e297 100644
 --- a/lib.c
