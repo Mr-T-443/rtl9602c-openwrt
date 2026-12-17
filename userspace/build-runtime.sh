@@ -21,11 +21,12 @@ if find "$sysroot" -name 'libcrypt.a' | grep -q .; then
     crypt_lib=(-lcrypt)
 fi
 
-mkdir -p rt-obj rt-bin
-rm -f rt-obj/*.o rt-obj/*.a
+rm -rf rt-obj rt-bin rt-inc
+mkdir -p rt-obj rt-bin rt-inc/json-c
+cp json-c/*.h json-build/*.h rt-inc/json-c/
 
 # Build full static support archives: libubox, libuci, libubus.
-ubox_inc=(-I. -Ijson-c -Ijson-build)
+ubox_inc=(-I. -Irt-inc -Ijson-c -Ijson-build)
 ubox_srcs=(avl avl-cmp base64 blob blobmsg blobmsg_json json_script kvlist md5
            runqueue safe_list udebug udebug-remote ulog uloop usock ustream
            ustream-fd utils vlist)
@@ -68,8 +69,8 @@ audit_bin rt-bin/jshn-mips
 
 echo "=== 2. rpcd (with static file + rpc-sys plugins and /usr/libexec/rpcd exec) ==="
 patch -d rpcd -p1 --batch --forward < ../userspace/patches/rpcd-static-plugins.patch
-rpcd_flags=("${cflags[@]}" "${extra_defs[@]}" -D_GNU_SOURCE -DSTATIC_PLUGINS
-            '-DINSTALL_PREFIX="/usr"' -I. -Irpcd/include -Iubus -Iuci -Ijson-c -Ijson-build)
+rpcd_flags=("${cflags[@]}" "${extra_defs[@]}" -DSTATIC_PLUGINS
+            '-DINSTALL_PREFIX="/usr"' -I. -Irt-inc -Irpcd/include -Iubus -Iuci)
 "$cc" "${rpcd_flags[@]}" -Drpc_plugin=rpc_file_plugin -c rpcd/file.c -o rt-obj/rpcd_file.o
 "$cc" "${rpcd_flags[@]}" -Drpc_plugin=rpc_sys_plugin -c rpcd/sys.c -o rt-obj/rpcd_sys.o
 "$cc" "${rpcd_flags[@]}" -static -Wl,--gc-sections \
@@ -80,7 +81,7 @@ audit_bin rt-bin/rpcd-mips
 
 echo "=== 3. uhttpd (with static uhttpd_ubus handler) ==="
 uhttpd_flags=("${cflags[@]}" "${extra_defs[@]}" -D_FILE_OFFSET_BITS=64 -DHAVE_UBUS
-              -I. -Iuhttpd -Iubus -Ijson-c -Ijson-build)
+              -I. -Irt-inc -Iuhttpd -Iubus)
 "$cc" "${uhttpd_flags[@]}" -Duhttpd_plugin=uhttpd_ubus_plugin -c uhttpd/ubus.c -o rt-obj/uhttpd_ubus.o
 "$cc" "${uhttpd_flags[@]}" -static -Wl,--gc-sections \
     uhttpd/{main,listen,client,utils,file,auth,cgi,relay,proc,handler}.c \
@@ -95,7 +96,7 @@ uc_flags=("${cflags[@]}" -fwrapv -fno-asynchronous-unwind-tables -D_GNU_SOURCE -
           -DUCODE_NO_DLOPEN -DUCODE_STATIC_MODULES
           -DHAVE_PARSE_END -DHAVE_ARRAY_EXT -DHAVE_JSON_UINT64
           '-DLIB_SEARCH_PATH="/usr/share/ucode/*.uc", "./*.uc"'
-          -Iucode/include -I. -Iubus -Iuci -Ijson-c -Ijson-build)
+          -Iucode/include -I. -Irt-inc -Iubus -Iuci)
 uc_core=(lexer lib vm chunk vallist compiler source types program platform main)
 for s in "${uc_core[@]}"; do
     "$cc" "${uc_flags[@]}" -c "ucode/$s.c" -o "rt-obj/uc_$s.o"
@@ -120,9 +121,9 @@ done
 audit_bin rt-bin/ucode-mips
 
 echo "=== 5. procd (+ init, askfirst, udevtrigger, upgraded) ==="
-procd_flags=("${cflags[@]}" -D_GNU_SOURCE -DHAS_UDEBUG
+procd_flags=("${cflags[@]}" -DHAS_UDEBUG
              '-DEARLY_PATH="/usr/sbin:/sbin:/usr/bin:/bin"'
-             -Iprocd -I. -Ilibubox -Iubus -Iuci -Ijson-c -Ijson-build)
+             -Iprocd -I. -Irt-inc -Ilibubox -Iubus -Iuci)
 procd_srcs=(procd signal state hotplug-dispatch inittab rcS ubus system sysupgrade
             watchdog plug/coldplug plug/hotplug initd/mkdev
             service/service service/instance service/validate service/trigger service/watch service/vrf
