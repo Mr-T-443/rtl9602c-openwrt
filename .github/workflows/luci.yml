@@ -18,6 +18,8 @@ jobs:
         run: |
           python3 tests/xpon.py
           node --check package/luci-app-xpon/files/www/luci-static/resources/view/status/xpon.js
+          node --check package/luci-app-xpon/files/www/luci-static/resources/view/status/include/25_xpon.js
+          node tests/view.cjs
       - name: Fetch pinned OpenWrt SDK and LuCI metadata
         run: |
           sdk=openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst

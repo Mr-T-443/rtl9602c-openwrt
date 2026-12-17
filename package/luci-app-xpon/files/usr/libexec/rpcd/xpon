@@ -1,50 +1,227 @@
 #!/bin/sh
-# Expose only bounded, non-identifying state from the ODI drivers.
+# Expose only bounded, non-identifying state from the ODI drivers and system status files.
 case "$1" in
     list) echo '{"status":{}}'; exit 0 ;;
     call) [ "$2" = status ] || exit 1 ;;
     *) exit 1 ;;
 esac
 
-read_status() {
+read_bounded() {
     if [ -r "$1" ]; then
-        cat "$1" 2>/dev/null
+        head -c 8192 "$1" 2>/dev/null
     fi
+}
+
+read_soc_temp() {
+    for d in /sys/class/hwmon/hwmon*; do
+        [ -r "$d/name" ] || continue
+        if [ "$(head -n 1 "$d/name" 2>/dev/null)" = "rtl9602c_soc" ] && [ -r "$d/temp1_input" ]; then
+            head -n 1 "$d/temp1_input" 2>/dev/null
+            return 0
+        fi
+    done
 }
 
 {
     echo '@epon'
-    read_status /proc/odi_epon/status
+    read_bounded /proc/odi_epon/status
     echo '@gpon'
-    read_status /proc/odi_gpon/status
+    read_bounded /proc/odi_gpon/status
     echo '@host'
-    read_status /sys/module/odi_switch/parameters/host_link
+    read_bounded /sys/module/odi_switch/parameters/host_link
+    echo '@serdes'
+    read_bounded /var/run/host-serdes
+    echo '@oam'
+    read_bounded /var/run/xpon-oam
+    echo '@ddm'
+    read_bounded /var/run/xpon-ddm
+    echo '@soctemp'
+    read_soc_temp
+    echo '@slot'
+    read_bounded /var/run/odi-slot
+    echo '@build'
+    read_bounded /etc/odi-build
+    echo '@release'
+    read_bounded /etc/openwrt_release
+    echo '@mem'
+    read_bounded /proc/meminfo
 } | awk '
-BEGIN { mode="unknown"; state="unknown"; host="unknown"; signal="unknown" }
+function clean_token(s) {
+    gsub(/[^A-Za-z0-9._+\-\/ ]/, "", s)
+    gsub(/^ +| +$/, "", s)
+    if (length(s) > 64) s = substr(s, 1, 64)
+    return s
+}
+function is_uint(s) { return (s ~ /^[0-9]+$/) }
+function is_num(s) { return (s ~ /^-?[0-9]+(\.[0-9]+)?$/) }
+
+BEGIN {
+    mode="unknown"; state="unknown"; host="unknown"; signal="unknown"
+    sig_det="unknown"; rx_sync="unknown"; laser="unknown"; host_speed="unknown"
+    provisioning="unknown"; oam_state="unknown"
+    uptime_s=-1; los_events=-1; errors=-1; llid_valid=-1
+    fec_us="unknown"; fec_ds="unknown"; oam_rx=-1; oam_tx=-1
+    rx_pwr="unknown"; tx_pwr="unknown"; voltage="unknown"; mod_temp="unknown"; bias_ma="unknown"
+    soc_temp="unknown"
+    fw="unknown"; slot_run="unknown"; slot_com="unknown"; rollback="unknown"
+    slot_next="unknown"; other_chk="unknown"
+    mem_total=-1; mem_avail=-1; mem_free=-1
+    gpon_rei=-1; gpon_to1=-1; gpon_to2=-1; gpon_o7_held=0; gpon_alloc_cnt=-1
+    epon_los=-1; epon_cdr=-1; epon_dereg=-1; epon_reg=-1
+    oam_complete=-1; oam_auth="unknown"
+}
 /^@/ { section=$0; next }
+
 section=="@epon" {
     if ($0=="mode epon") epon=1
     if ($0=="active 0") inactive=1
     if ($0=="signal 1") signal="present"
     if ($0=="signal 0") signal="absent"
+    if ($0=="signal_detect 1") sig_det="present"
+    if ($0=="signal_detect 0") sig_det="absent"
+    if ($0=="rx_sync 1") rx_sync="locked"
+    if ($0=="rx_sync 0") rx_sync="unlocked"
+    if ($0=="laser 1") laser="on"
+    if ($0=="laser 0") laser="off"
+    if ($1=="fec_us" && ($2=="0" || $2=="1")) fec_us=($2=="1" ? "on" : "off")
+    if ($1=="fec_ds" && ($2=="0" || $2=="1")) fec_ds=($2=="1" ? "on" : "off")
+    if ($1=="los" && is_uint($2)) epon_los=$2+0
+    if ($1=="cdr_resets" && is_uint($2)) epon_cdr=$2+0
+    if ($1=="registrations" && is_uint($2)) epon_reg=$2+0
+    if ($1=="deregistered" && is_uint($2)) epon_dereg=$2+0
+    if ($1=="oam_rx" && is_uint($2)) oam_rx=$2+0
+    if ($1=="oam_tx" && is_uint($2)) oam_tx=$2+0
     if ($1=="llid" && $2~/^[0-7]$/ && $3=="valid" && $4~/^[01]$/) {
         seen[$2]=1
         if ($4==1) valid[$2]=1
     }
 }
-section=="@gpon" && $1=="state" && $2~/^[1-7]$/ && $3=="(O" $2 ")" { gpon="O" $2 }
+
+section=="@gpon" {
+    if ($1=="state" && $2~/^[1-7]$/ && $3=="(O" $2 ")") gpon="O" $2
+    if ($1=="in_state_s" && is_uint($2)) uptime_s=$2+0
+    if ($1=="o7_hold" && $4=="held" && ($5=="0" || $5=="1")) gpon_o7_held=$5+0
+    if ($1=="alloc_ids" && is_uint($2)) gpon_alloc_cnt=$2+0
+    if ($1=="rei_count" && is_uint($2)) gpon_rei=$2+0
+    if ($1=="to1_expiries" && is_uint($2)) gpon_to1=$2+0
+    if ($1=="to2_expiries" && is_uint($2)) gpon_to2=$2+0
+    if ($1=="laser" && $2=="on" && ($3=="0" || $3=="1")) laser=($3=="1" ? "on" : "off")
+    if ($1=="last_los_ms" && is_uint($2)) gpon_los_seen=($2+0 > 0 ? 1 : 0)
+}
+
 section=="@host" && /^[01]$/ { host=($1==1 ? "up" : "down") }
+
+section=="@serdes" {
+    if ($0 ~ /^2500basex$/ || $0 ~ /^2500BASE-X$/) host_speed="2500BASE-X"
+    else if ($0 ~ /^hisgmii$/ || $0 ~ /^HiSGMII$/) host_speed="HiSGMII"
+    else if ($0 ~ /^fiber1g$/ || $0 ~ /^1000BASE-X$/) host_speed="1000BASE-X"
+    else if ($0 ~ /^running=/) {
+        v=substr($0, 9)
+        if (v=="2500basex") host_speed="2500BASE-X"
+        else if (v=="hisgmii") host_speed="HiSGMII"
+        else if (v=="fiber1g") host_speed="1000BASE-X"
+    }
+}
+
+section=="@oam" {
+    if ($1=="oam_complete" && ($2=="0" || $2=="1")) oam_complete=$2+0
+    if ($1=="auth" && ($2=="none" || $2=="waiting" || $2=="ok" || $2=="failed")) oam_auth=$2
+    if ($1=="state" && $2 ~ /^[a-z_]+$/) oam_raw_state=$2
+}
+
+section=="@ddm" {
+    if ($0 ~ /^Rx Power:/) { v=$3; if (is_num(v)) rx_pwr=v " dBm" }
+    else if ($0 ~ /^Tx Power:/) { v=$3; if (is_num(v)) tx_pwr=v " dBm" }
+    else if ($0 ~ /^Voltage:/) { v=$2; if (is_num(v)) voltage=v " V" }
+    else if ($0 ~ /^Temperature:/) { v=$2; if (is_num(v)) mod_temp=v " C" }
+    else if ($0 ~ /^Bias Current:/) { v=$3; if (is_num(v)) bias_ma=v " mA" }
+}
+
+section=="@soctemp" && /^-?[0-9]+$/ {
+    t=$1+0
+    if (t >= -40000 && t <= 150000) soc_temp=sprintf("%.1f C", t / 1000.0)
+}
+
+section=="@slot" {
+    if ($0 ~ /^running=[01]$/) slot_run=substr($0, 9)
+    else if ($0 ~ /^primary_sw_commit=[01]$/) slot_com=substr($0, 19)
+    else if ($0 ~ /^next_boot=[01]$/) slot_next=substr($0, 11)
+    else if ($0 ~ /^uncommitted=0$/) rollback="committed"
+    else if ($0 ~ /^uncommitted=1$/) rollback="trial (uncommitted)"
+    else if ($0 ~ /^other_slot_check=(ok|fail|unknown|pending)$/) other_chk=substr($0, 18)
+}
+
+section=="@build" {
+    if ($1=="version" && NF>=2) fw=clean_token(substr($0, index($0, $2)))
+}
+
+section=="@release" {
+    if (fw=="unknown" && $0 ~ /^DISTRIB_DESCRIPTION=/) {
+        v=substr($0, 21)
+        gsub(/^["'\'']|["'\'']$/, "", v)
+        v=clean_token(v)
+        if (v != "") fw=v
+    }
+}
+
+section=="@mem" {
+    if ($1=="MemTotal:" && is_uint($2)) mem_total=$2+0
+    else if ($1=="MemAvailable:" && is_uint($2)) mem_avail=$2+0
+    else if ($1=="MemFree:" && is_uint($2)) mem_free=$2+0
+}
+
 END {
+    if (mem_avail < 0 && mem_free >= 0) mem_avail = mem_free
+
     if (epon) {
         mode="EPON"
         for (i in seen) rows++
         for (i in valid) links++
+        llid_valid=(rows==8 ? links+0 : -1)
         if (inactive) state="inactive"
         else if (signal=="absent") state="no signal"
         else if (rows==8 && signal=="present") state=(links ? "valid LLID" : "no valid LLID")
+        if (epon_los >= 0) los_events=epon_los
+        if (epon_cdr >= 0 || epon_dereg >= 0) {
+            errors=(epon_cdr >= 0 ? epon_cdr : 0) + (epon_dereg >= 0 ? epon_dereg : 0)
+        }
+        if (oam_complete == 1) {
+            oam_state=(oam_auth == "ok" ? "complete (auth ok)" : "complete")
+            provisioning=(links ? "oam complete" : "unregistered")
+        } else if (oam_complete == 0) {
+            oam_state=(oam_raw_state != "" ? oam_raw_state : "incomplete")
+            provisioning="pending oam"
+        } else {
+            provisioning=(links ? "llid valid (oam unknown)" : "unprovisioned")
+        }
     } else if (gpon) {
         mode="GPON"
         state=gpon
+        if (gpon == "O5") {
+            signal="present"
+            provisioning=(gpon_alloc_cnt > 0 ? "omci/alloc active" : "o5 (no alloc-id)")
+        } else if (gpon == "O1") {
+            signal="absent"
+            provisioning="unprovisioned"
+        } else if (gpon == "O7" || gpon_o7_held) {
+            provisioning="emergency stop"
+        } else {
+            signal="present"
+            provisioning="ranging"
+        }
+        if (gpon_los_seen != "") los_events=gpon_los_seen
+        if (gpon_rei >= 0 || gpon_to1 >= 0 || gpon_to2 >= 0) {
+            errors=(gpon_rei >= 0 ? gpon_rei : 0) + (gpon_to1 >= 0 ? gpon_to1 : 0) + (gpon_to2 >= 0 ? gpon_to2 : 0)
+        }
     }
-    printf "{\"mode\":\"%s\",\"state\":\"%s\",\"signal\":\"%s\",\"host\":\"%s\"}\n", mode,state,signal,host
+
+    printf "{"
+    printf "\"mode\":\"%s\",\"state\":\"%s\",\"signal\":\"%s\",\"signal_detect\":\"%s\",", mode, state, signal, sig_det
+    printf "\"rx_sync\":\"%s\",\"laser\":\"%s\",\"host\":\"%s\",\"host_speed\":\"%s\",", rx_sync, laser, host, host_speed
+    printf "\"provisioning\":\"%s\",\"oam_state\":\"%s\",", provisioning, oam_state
+    printf "\"uptime_s\":%d,\"los_events\":%d,\"errors\":%d,\"llid_valid\":%d,", uptime_s, los_events, errors, llid_valid
+    printf "\"fec_us\":\"%s\",\"fec_ds\":\"%s\",\"oam_rx\":%d,\"oam_tx\":%d,", fec_us, fec_ds, oam_rx, oam_tx
+    printf "\"optics\":{\"rx_power\":\"%s\",\"tx_power\":\"%s\",\"voltage\":\"%s\",\"temperature\":\"%s\",\"bias_current\":\"%s\",\"soc_temp\":\"%s\"},", rx_pwr, tx_pwr, voltage, mod_temp, bias_ma, soc_temp
+    printf "\"system\":{\"firmware\":\"%s\",\"slot_running\":\"%s\",\"slot_committed\":\"%s\",\"rollback_status\":\"%s\",\"slot_next_boot\":\"%s\",\"other_slot_check\":\"%s\",\"mem_total_kb\":%d,\"mem_avail_kb\":%d}", fw, slot_run, slot_com, rollback, slot_next, other_chk, mem_total, mem_avail
+    printf "}\n"
 }'
