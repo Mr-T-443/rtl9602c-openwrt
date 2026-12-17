@@ -8,7 +8,7 @@ ar=mips-linux-uclibc-ar
 strip=mips-linux-uclibc-strip
 sysroot=$("$cc" -print-sysroot)
 
-cflags=(-Os -march=mips2 -mno-branch-likely -mdivide-breaks -mabi=32 -msoft-float -EB
+cflags=(-Os -march=mips2 -mno-branch-likely -mdivide-breaks -fno-isolate-erroneous-paths-dereference -fno-isolate-erroneous-paths-attribute -mabi=32 -msoft-float -EB
         -ffunction-sections -fdata-sections -std=gnu99 -Wall -Wextra -Wno-unused-parameter)
 
 # Detect optional sysroot capabilities once (no silent assumptions).

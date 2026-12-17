@@ -3,7 +3,7 @@
 set -euo pipefail
 export PATH=/opt/oss/bin:$PATH
 cc=mips-linux-uclibc-gcc
-cflags=(-Os -march=mips2 -mno-branch-likely -mdivide-breaks -mabi=32 -msoft-float -EB
+cflags=(-Os -march=mips2 -mno-branch-likely -mdivide-breaks -fno-isolate-erroneous-paths-dereference -fno-isolate-erroneous-paths-attribute -mabi=32 -msoft-float -EB
         -Wall -Wextra -Werror -Wno-unused-parameter -std=gnu99 -I. -Iuci
         -ffunction-sections -fdata-sections)
 # Both optional debug settings in uci_config.h.in are off.

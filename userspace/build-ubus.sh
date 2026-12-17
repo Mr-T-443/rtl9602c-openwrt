@@ -3,7 +3,7 @@
 set -euo pipefail
 export PATH=/opt/oss/bin:$PATH
 cc=mips-linux-uclibc-gcc
-flags='-Os -march=mips2 -mno-branch-likely -mdivide-breaks -mabi=32 -msoft-float -EB -ffunction-sections -fdata-sections'
+flags='-Os -march=mips2 -mno-branch-likely -mdivide-breaks -fno-isolate-erroneous-paths-dereference -fno-isolate-erroneous-paths-attribute -mabi=32 -msoft-float -EB -ffunction-sections -fdata-sections'
 cmake -S json-c -B json-build -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=mips \
     -DCMAKE_C_COMPILER="$cc" -DCMAKE_C_FLAGS="$flags" -DCMAKE_EXE_LINKER_FLAGS=-static \
     -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \

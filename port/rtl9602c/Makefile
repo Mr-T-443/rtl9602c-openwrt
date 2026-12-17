@@ -5,7 +5,7 @@ ARCH:=mips
 BOARD:=rtl9602c
 BOARDNAME:=Realtek RTL9602C (Lexra RLX5281 development)
 CPU_TYPE:=rlx5281
-CPU_CFLAGS_rlx5281:=-march=mips2 -mdivide-breaks -mabi=32 -msoft-float -EB
+CPU_CFLAGS_rlx5281:=-march=mips2 -mdivide-breaks -fno-isolate-erroneous-paths-dereference -fno-isolate-erroneous-paths-attribute -mabi=32 -msoft-float -EB
 DEVICE_TYPE:=basic
 FEATURES:=squashfs source-only
 KERNEL_PATCHVER:=6.18
