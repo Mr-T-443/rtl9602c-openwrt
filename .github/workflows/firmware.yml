@@ -84,6 +84,22 @@ jobs:
 
       - name: Build ODI base packages (busybox, dropbear, iproute2) and PON daemons (omcid, oamd, diag, nv)
         run: |
+          dl="build/odi-reconciled/dl"
+          mkdir -p "$dl"
+          bb_sha="34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2"
+          if [ ! -f "$dl/busybox-1.38.0.tar.bz2" ]; then
+            for u in \
+              "https://sources.openwrt.org/busybox-1.38.0.tar.bz2" \
+              "https://sources.buildroot.net/busybox/busybox-1.38.0.tar.bz2" \
+              "https://busybox.net/downloads/busybox-1.38.0.tar.bz2"; do
+              if curl -fsSL --connect-timeout 15 --max-time 60 -o "$dl/busybox-1.38.0.tar.bz2.part" "$u" \
+                 && echo "$bb_sha  $dl/busybox-1.38.0.tar.bz2.part" | sha256sum -c -; then
+                mv "$dl/busybox-1.38.0.tar.bz2.part" "$dl/busybox-1.38.0.tar.bz2"
+                break
+              fi
+              rm -f "$dl/busybox-1.38.0.tar.bz2.part"
+            done
+          fi
           make -C build/odi-reconciled busybox packages src
           make -C build/odi-reconciled/src/epon test
 
