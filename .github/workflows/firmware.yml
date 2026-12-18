@@ -102,7 +102,7 @@ jobs:
             bash ../userspace/build-runtime.sh
             bash ../userspace/build-sfp-telem.sh'
 
-      - name: Exercise sfp-telem-mips under QEMU MIPS (JSONL + embedded HTML + SNTP)
+      - name: Exercise sfp-telem-mips under QEMU MIPS (MQTT 3.1.1 JSONL + INI + no-HTML gate)
         run: |
           img=$(build/odi-reconciled/toolchain/image.sh diag)
           docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-sfp-telem.sh

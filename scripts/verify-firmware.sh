@@ -157,7 +157,7 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 || "$req
     fi
 
     if [[ "$require_headless_epon" -eq 1 ]]; then
-        epon_req=(usr/sbin/sfp-telem etc/scripts/svc-sfp-telem.sh)
+        epon_req=(usr/sbin/sfp-telem etc/scripts/svc-sfp-telem.sh etc/sfp-telem.ini.example)
         for rel in "${epon_req[@]}"; do
             [[ -e "$fs/$rel" ]] || { echo "FAIL: missing required headless-epon path: /$rel" >&2; exit 1; }
         done
@@ -172,6 +172,10 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 || "$req
                 exit 1
             fi
         done
+        if grep -qaE 'Content-Encoding: gzip|<!doctype html>' "$fs/usr/sbin/sfp-telem"; then
+            echo "FAIL: embedded HTML/HTTP found inside headless-epon /usr/sbin/sfp-telem" >&2
+            exit 1
+        fi
         grep -q 'svc-sfp-telem.sh' "$fs/etc/inittab" || {
             echo "FAIL: /etc/inittab missing svc-sfp-telem.sh" >&2
             exit 1

@@ -9,16 +9,6 @@
 #include <string.h>
 #include <unistd.h>
 
-struct app_cfg {
-	uint16_t http_port;
-	uint16_t ntp_port;
-	uint32_t interval_ms;
-	const char *ntp_server;
-	const char *root;
-	bool oneshot;
-	bool allow_setclock;
-};
-
 static volatile sig_atomic_t g_stop;
 
 static void on_sig(int sig)
@@ -36,101 +26,187 @@ static uint32_t clamp_u32(int v, int lo, int hi)
 	return (uint32_t)v;
 }
 
-static void parse_args(int argc, char **argv, struct app_cfg *cfg)
+static void apply_cli_net(struct app_cfg *cfg, int opt, const char *arg)
 {
-	int opt;
+	if (opt == 'b')
+		cfg_parse_broker_spec(cfg, arg);
+	else if (opt == 'u')
+		copy_trimmed(cfg->user, sizeof(cfg->user), arg);
+	else if (opt == 'P')
+		copy_trimmed(cfg->pass, sizeof(cfg->pass), arg);
+	else if (opt == 't')
+		copy_trimmed(cfg->prefix, sizeof(cfg->prefix), arg);
+	else if (opt == 'n')
+		copy_trimmed(cfg->ntp_server, sizeof(cfg->ntp_server), arg);
+	else if (opt == 'N')
+		cfg->ntp_port = (uint16_t)clamp_u32(atoi(arg), 1, 65535);
+}
 
-	cfg->http_port = 80;
-	cfg->ntp_port = 123;
-	cfg->interval_ms = 2000;
-	cfg->ntp_server = "192.168.0.2";
-	cfg->root = "";
-	cfg->oneshot = false;
-	cfg->allow_setclock = true;
+static void apply_cli_opt(struct app_cfg *cfg, int opt, const char *arg)
+{
+	if (opt == 'i')
+		cfg->interval_ms = clamp_u32(atoi(arg), 500, 60000);
+	else if (opt == 'R')
+		cfg->root = arg;
+	else if (opt == '1')
+		cfg->oneshot = true;
+	else if (opt == 'T')
+		cfg->allow_setclock = false;
+	else if (opt == 'D')
+		cfg->dry_run_cmd = true;
+	else
+		apply_cli_net(cfg, opt, arg);
+}
 
-	while ((opt = getopt(argc, argv, "p:i:n:N:R:1T")) != -1) {
-		switch (opt) {
-		case 'p':
-			cfg->http_port = (uint16_t)atoi(optarg);
-			break;
-		case 'i':
-			cfg->interval_ms = clamp_u32(atoi(optarg), 500, 60000);
-			break;
-		case 'n':
-			cfg->ntp_server = optarg;
-			break;
-		case 'N':
-			cfg->ntp_port = (uint16_t)atoi(optarg);
-			break;
-		case 'R':
-			cfg->root = optarg;
-			break;
-		case '1':
-			cfg->oneshot = true;
-			break;
-		case 'T':
-			cfg->allow_setclock = false;
-			break;
-		default:
-			break;
-		}
+static void load_config_and_args(int argc, char **argv, struct app_cfg *cfg)
+{
+	int i, opt;
+
+	cfg_defaults(cfg);
+	for (i = 1; i + 1 < argc; i++) {
+		if (strcmp(argv[i], "-c") == 0)
+			copy_trimmed(cfg->config_path, sizeof(cfg->config_path), argv[i + 1]);
 	}
+	(void)cfg_load_ini(cfg, cfg->config_path);
+	while ((opt = getopt(argc, argv, "c:b:u:P:t:i:n:N:R:1TD")) != -1) {
+		if (opt != 'c')
+			apply_cli_opt(cfg, opt, optarg);
+	}
+	if (cfg->time_topic[0] == '\0')
+		snprintf(cfg->time_topic, sizeof(cfg->time_topic), "%s/time", cfg->prefix);
 }
 
-static size_t take_sample(struct telem_ctx *ctx, const struct sntp_client *sntp,
-			  uint64_t now_ms, char *line, size_t cap)
+static void on_mqtt_msg(void *user, const char *topic,
+			const uint8_t *payload, size_t plen, bool retained)
 {
-	struct telem_sample s;
+	struct cmd_runtime *rt = (struct cmd_runtime *)user;
 
-	memset(&s, 0, sizeof(s));
+	cmd_handle_mqtt(rt, topic, payload, plen, retained, mono_now_ms());
+}
+
+static void sample_now(struct telem_ctx *ctx, const struct sntp_client *sntp,
+		       const struct mqtt_client *mq, uint64_t now_ms,
+		       struct telem_sample *s)
+{
+	memset(s, 0, sizeof(*s));
 	ctx->seq++;
-	s.seq = ctx->seq;
-	s.mono_ms = now_ms;
-	collect_sys(ctx, &s.sys);
-	collect_optics(ctx, &s.opt);
-	collect_epon(ctx, &s.epon);
-	collect_switch(ctx, now_ms, &s.sw);
-	s.ntp = sntp->st;
-	return format_telem_jsonl(&s, line, cap);
+	s->seq = ctx->seq;
+	s->mono_ms = now_ms;
+	collect_sys(ctx, &s->sys);
+	collect_optics(ctx, &s->opt);
+	collect_epon(ctx, &s->epon);
+	collect_switch(ctx, now_ms, &s->sw);
+	s->clk = sntp->clk;
+	s->mq = mq->stats;
 }
 
-static int run_loop(struct telem_ctx *ctx, struct http_server *srv,
-		    struct sntp_client *sntp, uint32_t interval_ms)
+static void on_mqtt_connected(struct cmd_runtime *rt, uint64_t now_ms)
 {
-	char line[TELEM_LINE_MAX];
-	uint64_t next_sample = 0;
+	char topic[TELEM_TOPIC_MAX];
+	char buf[TELEM_LINE_MAX];
+	struct telem_sample s;
+	size_t n;
+
+	rt->mq->just_connected = false;
+	refresh_slot_meta(rt->ctx);
+	collect_ddm_limits(rt->ctx, &rt->ctx->ddm_lim);
+
+	snprintf(topic, sizeof(topic), "%s/cmd", rt->cfg->prefix);
+	(void)mqtt_subscribe(rt->mq, topic, 1);
+	if (rt->cfg->time_mode != TIME_MODE_SNTP && rt->cfg->time_mode != TIME_MODE_OFF)
+		(void)mqtt_subscribe(rt->mq, rt->cfg->time_topic, 0);
+
+	snprintf(topic, sizeof(topic), "%s/status", rt->cfg->prefix);
+	n = format_status_jsonl(true, rt->ctx, buf, sizeof(buf));
+	(void)mqtt_publish(rt->mq, topic, buf, n, 1, true);
+
+	sample_now(rt->ctx, rt->sntp, rt->mq, now_ms, &s);
+	snprintf(topic, sizeof(topic), "%s/meta", rt->cfg->prefix);
+	n = format_meta_jsonl(rt->ctx, rt->cfg, &s, buf, sizeof(buf));
+	(void)mqtt_publish(rt->mq, topic, buf, n, 1, true);
+	rt->request_pub_now = true;
+}
+
+static void publish_periodic(struct cmd_runtime *rt, uint64_t now_ms)
+{
+	char topic[TELEM_TOPIC_MAX];
+	char buf[TELEM_LINE_MAX];
+	struct telem_sample s;
+	size_t n;
+
+	sample_now(rt->ctx, rt->sntp, rt->mq, now_ms, &s);
+	if (rt->request_meta_now) {
+		rt->request_meta_now = false;
+		snprintf(topic, sizeof(topic), "%s/meta", rt->cfg->prefix);
+		n = format_meta_jsonl(rt->ctx, rt->cfg, &s, buf, sizeof(buf));
+		(void)mqtt_publish(rt->mq, topic, buf, n, 1, true);
+	}
+	snprintf(topic, sizeof(topic), "%s/telemetry", rt->cfg->prefix);
+	n = format_telem_jsonl(&s, buf, sizeof(buf));
+	if (n > 0)
+		(void)mqtt_publish(rt->mq, topic, buf, n, 0, false);
+}
+
+static void trigger_system_restart(void)
+{
+	static const char bin_path[] = "/sbin/re" "boot";
+	char *argv[] = { (char *)bin_path, NULL };
+
+	sync();
+	execv(argv[0], argv);
+}
+
+static int poll_step(struct cmd_runtime *rt, uint64_t now_ms)
+{
+	struct pollfd pfds[2];
+	int nfds = 0, mq_i = -1, ntp_i = -1;
+
+	if (rt->mq->fd >= 0) {
+		mq_i = nfds;
+		pfds[nfds].fd = rt->mq->fd;
+		pfds[nfds].events = mqtt_poll_events(rt->mq);
+		pfds[nfds++].revents = 0;
+	}
+	if (rt->sntp->fd >= 0) {
+		ntp_i = nfds;
+		pfds[nfds].fd = rt->sntp->fd;
+		pfds[nfds].events = POLLIN;
+		pfds[nfds++].revents = 0;
+	}
+	if (poll(pfds, (nfds_t)nfds, 200) <= 0)
+		return 0;
+	now_ms = mono_now_ms();
+	if (mq_i >= 0 && pfds[mq_i].revents)
+		mqtt_on_io(rt->mq, pfds[mq_i].revents, now_ms);
+	if (ntp_i >= 0 && (pfds[ntp_i].revents & POLLIN))
+		sntp_on_readable(rt->sntp, now_ms);
+	return 0;
+}
+
+static int run_loop(struct cmd_runtime *rt)
+{
+	uint64_t next_pub = 0;
 
 	while (!g_stop) {
-		struct pollfd pfds[HTTP_MAX_CLIENTS + 3];
-		int nfds, sntp_idx = -1, timeout_ms;
 		uint64_t now = mono_now_ms();
 
-		if (now >= next_sample) {
-			size_t len = take_sample(ctx, sntp, now, line, sizeof(line));
-			if (len > 0)
-				ring_push(&ctx->ring, line, len);
-			next_sample = now + interval_ms;
+		if (rt->reboot_at_ms > 0 && now >= rt->reboot_at_ms) {
+			trigger_system_restart();
+			break;
 		}
-		sntp_tick(sntp, now);
+		mqtt_tick(rt->mq, now);
+		sntp_tick(rt->sntp, now);
 
-		nfds = http_fill_pollfds(srv, pfds, HTTP_MAX_CLIENTS + 1);
-		if (sntp->fd >= 0) {
-			sntp_idx = nfds;
-			pfds[nfds].fd = sntp->fd;
-			pfds[nfds].events = POLLIN;
-			pfds[nfds].revents = 0;
-			nfds++;
+		if (rt->mq->just_connected) {
+			on_mqtt_connected(rt, now);
+			next_pub = now;
 		}
-		timeout_ms = (next_sample > now) ? (int)(next_sample - now) : 10;
-		if (timeout_ms > 250)
-			timeout_ms = 250;
-
-		if (poll(pfds, (nfds_t)nfds, timeout_ms) < 0)
-			continue;
-		now = mono_now_ms();
-		if (sntp_idx >= 0 && (pfds[sntp_idx].revents & POLLIN))
-			sntp_on_readable(sntp, now);
-		http_service(srv, &ctx->ring, now);
+		if (mqtt_is_ready(rt->mq) && (rt->request_pub_now || (!rt->cfg->paused && now >= next_pub))) {
+			rt->request_pub_now = false;
+			publish_periodic(rt, now);
+			next_pub = now + rt->cfg->interval_ms;
+		}
+		(void)poll_step(rt, now);
 	}
 	return 0;
 }
@@ -138,12 +214,15 @@ static int run_loop(struct telem_ctx *ctx, struct http_server *srv,
 int main(int argc, char **argv)
 {
 	static struct telem_ctx ctx;
-	static struct http_server srv;
+	static struct mqtt_client mq;
 	struct sntp_client sntp;
 	struct app_cfg cfg;
+	struct cmd_runtime rt;
+	char will_topic[TELEM_TOPIC_MAX];
 	char line[TELEM_LINE_MAX];
+	bool sntp_en;
 
-	parse_args(argc, argv, &cfg);
+	load_config_and_args(argc, argv, &cfg);
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.root = cfg.root;
 	ctx.sw_fd = -1;
@@ -152,23 +231,40 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_sig);
 	signal(SIGTERM, on_sig);
 
-	sntp_init(&sntp, cfg.oneshot ? "none" : cfg.ntp_server, cfg.ntp_port, cfg.allow_setclock);
+	sntp_en = !cfg.oneshot && (cfg.time_mode == TIME_MODE_BOTH || cfg.time_mode == TIME_MODE_SNTP);
+	sntp_init(&sntp, cfg.ntp_server, cfg.ntp_port, sntp_en, cfg.allow_setclock);
+
 	if (cfg.oneshot) {
-		size_t len = take_sample(&ctx, &sntp, mono_now_ms(), line, sizeof(line));
-		if (len > 0)
-			(void)fwrite(line, 1, len, stdout);
+		struct telem_sample s;
+		size_t n;
+
+		mq.stats.interval_ms = cfg.interval_ms;
+		sample_now(&ctx, &sntp, &mq, mono_now_ms(), &s);
+		n = format_telem_jsonl(&s, line, sizeof(line));
+		if (n > 0)
+			(void)fwrite(line, 1, n, stdout);
 		sntp_close(&sntp);
 		if (ctx.sw_fd >= 0)
 			close(ctx.sw_fd);
 		return 0;
 	}
-	if (http_init(&srv, cfg.http_port) != 0) {
-		fprintf(stderr, "sfp-telem: bind port %u failed\n", cfg.http_port);
-		sntp_close(&sntp);
-		return 1;
+
+	snprintf(will_topic, sizeof(will_topic), "%s/status", cfg.prefix);
+	memset(&rt, 0, sizeof(rt));
+	rt.cfg = &cfg;
+	rt.ctx = &ctx;
+	rt.mq = &mq;
+	rt.sntp = &sntp;
+	mqtt_init(&mq, &cfg, will_topic, "{\"online\":false}\n", on_mqtt_msg, &rt);
+	mq.stats.interval_ms = cfg.interval_ms;
+	mq.stats.paused = cfg.paused;
+
+	run_loop(&rt);
+	if (mqtt_is_ready(&mq)) {
+		size_t n = format_status_jsonl(false, &ctx, line, sizeof(line));
+		(void)mqtt_publish(&mq, will_topic, line, n, 1, true);
 	}
-	run_loop(&ctx, &srv, &sntp, cfg.interval_ms);
-	http_close(&srv);
+	mqtt_close(&mq, mono_now_ms());
 	sntp_close(&sntp);
 	if (ctx.sw_fd >= 0)
 		close(ctx.sw_fd);

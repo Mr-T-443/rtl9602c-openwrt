@@ -4,7 +4,7 @@
 #
 # Profiles:
 #   PROFILE=openwrt-luci   (default) OpenWrt + LuCI + GPON/EPON
-#   PROFILE=headless-epon  Lean core + EPON + sfp-telem (JSONL HTTP + embedded HTML + SNTP);
+#   PROFILE=headless-epon  Lean core + EPON + sfp-telem (MQTT 3.1.1 JSONL + remote cmds + SNTP/MQTT time, zero HTTP/HTML);
 #                          strips LuCI, uhttpd, rpcd, ucode, procd, ubus/uci/jshn, GPON-only
 #                          daemons/blobs, and idle respawn-off.sh inittab slots.
 #

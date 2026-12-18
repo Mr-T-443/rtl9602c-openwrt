@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
-# Cross-compile sfp-telem (JSONL telemetry + embedded HTML + SNTP client)
-# for Lexra RLX5281 with size/cache optimization, toolchain capability probes,
-# and mandatory isa-audit + isa-allowlist verification. Zero Python dependency.
+# Cross-compile sfp-telem (MQTT 3.1.1 JSONL telemetry + remote management + SNTP/MQTT clock sync)
+# for Lexra RLX5281 with size/cache optimization, toolchain probes, and mandatory ISA audit.
 set -euo pipefail
 export PATH=/opt/oss/bin:$PATH
 
 SRC_DIR=${SRC_DIR:-../userspace/sfp-telem}
-HTML_FILE=${HTML_FILE:-../web/sfp-dashboard.html}
 OUT_BIN=${OUT_BIN:-sfp-telem-mips}
 
 cc=mips-linux-uclibc-gcc
 strip=mips-linux-uclibc-strip
 
 mkdir -p sfp-telem-build
-sh "$SRC_DIR/embed_html.sh" "$HTML_FILE" sfp-telem-build/dashboard_gz.h
 
 cflags=(
     -std=c11 -Os
@@ -23,14 +20,13 @@ cflags=(
     -fomit-frame-pointer -fno-unwind-tables -fno-asynchronous-unwind-tables
     -ffunction-sections -fdata-sections
     -Wall -Wextra -Werror
-    -Isfp-telem-build -I"$SRC_DIR"
+    -I"$SRC_DIR"
 )
 ldflags=(-static -Wl,--gc-sections -Wl,--build-id=none -Wl,-z,noexecstack)
 
 probe_c="sfp-telem-build/probe.c"
 printf '#include <string.h>\nint main(int c, char **v){char b[16]; if(c>1) memcpy(b,v[1],4); return b[0]&0;}\n' > "$probe_c"
 
-# Probe adjtimex() availability in pinned uClibc-ng sysroot.
 printf '#include <sys/timex.h>\nint main(void){struct timex t; t.modes=ADJ_OFFSET_SINGLESHOT; return adjtimex(&t);}\n' > sfp-telem-build/p_tx.c
 if "$cc" "${cflags[@]}" sfp-telem-build/p_tx.c "${ldflags[@]}" -o sfp-telem-build/p_tx 2>/dev/null; then
     cflags+=(-DHAVE_ADJTIMEX)
@@ -55,11 +51,13 @@ rm -f sfp-telem-build/probe.c sfp-telem-build/p_tx.c sfp-telem-build/p_tx sfp-te
 
 srcs=(
     "$SRC_DIR/main.c"
+    "$SRC_DIR/config.c"
     "$SRC_DIR/collect_sys.c"
     "$SRC_DIR/collect_pon.c"
     "$SRC_DIR/json_fmt.c"
     "$SRC_DIR/sntp.c"
-    "$SRC_DIR/http.c"
+    "$SRC_DIR/mqtt.c"
+    "$SRC_DIR/cmd.c"
 )
 
 "$cc" "${cflags[@]}" "${srcs[@]}" "${ldflags[@]}" -o "$OUT_BIN"

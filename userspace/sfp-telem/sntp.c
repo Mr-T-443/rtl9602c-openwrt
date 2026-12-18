@@ -20,6 +20,8 @@
 #define SNTP_POLL_OK_MS     900000ULL
 #define SNTP_POLL_VERIFY_MS 5000ULL
 #define SNTP_TIMEOUT_MS     3000ULL
+#define EPOCH_MIN_S         1700000000LL
+#define EPOCH_MAX_S         4102444800LL
 
 static uint32_t read_be32(const uint8_t *p)
 {
@@ -61,7 +63,8 @@ static void set_nonblock_cloexec(int fd)
 	(void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 }
 
-void sntp_init(struct sntp_client *c, const char *server_ip, uint16_t port, bool allow_setclock)
+void sntp_init(struct sntp_client *c, const char *server_ip, uint16_t port,
+	       bool enabled, bool allow_setclock)
 {
 	struct in_addr addr;
 
@@ -69,7 +72,8 @@ void sntp_init(struct sntp_client *c, const char *server_ip, uint16_t port, bool
 	c->fd = -1;
 	c->port = port ? port : 123U;
 	c->allow_setclock = allow_setclock;
-	if (!server_ip || !server_ip[0] || strcmp(server_ip, "none") == 0)
+	copy_trimmed(c->clk.src, sizeof(c->clk.src), "none");
+	if (!enabled || !server_ip || !server_ip[0] || strcmp(server_ip, "none") == 0)
 		return;
 	if (inet_pton(AF_INET, server_ip, &addr) != 1)
 		return;
@@ -78,8 +82,7 @@ void sntp_init(struct sntp_client *c, const char *server_ip, uint16_t port, bool
 		return;
 	set_nonblock_cloexec(c->fd);
 	c->server_ip_be = addr.s_addr;
-	c->st.enabled = true;
-	copy_trimmed(c->st.server, sizeof(c->st.server), server_ip);
+	c->enabled = true;
 	c->next_tx_ms = mono_now_ms() + 1000ULL;
 }
 
@@ -91,6 +94,14 @@ void sntp_close(struct sntp_client *c)
 	}
 }
 
+void sntp_trigger_now(struct sntp_client *c, uint64_t now_ms)
+{
+	if (!c->enabled || c->fd < 0)
+		return;
+	c->waiting = false;
+	c->next_tx_ms = now_ms;
+}
+
 static void sntp_send(struct sntp_client *c, uint64_t now_ms)
 {
 	uint8_t pkt[48];
@@ -99,7 +110,7 @@ static void sntp_send(struct sntp_client *c, uint64_t now_ms)
 	ssize_t n;
 
 	memset(pkt, 0, sizeof(pkt));
-	pkt[0] = 0x23; /* LI=0, VN=4, Mode=3 (Client) */
+	pkt[0] = 0x23;
 	gettimeofday(&tv, NULL);
 	c->orig_sec = (uint32_t)((uint64_t)tv.tv_sec + NTP_EPOCH_DELTA);
 	c->orig_frac = (uint32_t)(((uint64_t)tv.tv_usec << 32) / 1000000ULL);
@@ -115,19 +126,19 @@ static void sntp_send(struct sntp_client *c, uint64_t now_ms)
 		c->waiting = true;
 		c->tx_mono_ms = now_ms;
 	} else {
-		c->st.err_count++;
+		c->clk.err_count++;
 		c->next_tx_ms = now_ms + SNTP_RETRY_INIT_MS;
 	}
 }
 
 void sntp_tick(struct sntp_client *c, uint64_t now_ms)
 {
-	if (!c->st.enabled || c->fd < 0)
+	if (!c->enabled || c->fd < 0)
 		return;
 	if (c->waiting) {
 		if (now_ms >= c->tx_mono_ms + SNTP_TIMEOUT_MS) {
 			c->waiting = false;
-			c->st.err_count++;
+			c->clk.err_count++;
 			c->next_tx_ms = now_ms + SNTP_RETRY_INIT_MS;
 		}
 		return;
@@ -197,6 +208,29 @@ static int32_t clamp_offset_ms(int64_t v)
 	return (int32_t)v;
 }
 
+bool clk_apply_external_epoch(struct sntp_client *c, int64_t target_ms,
+			      uint8_t stratum, const char *src, uint64_t now_ms,
+			      int32_t *out_off_ms)
+{
+	int64_t target_s = target_ms / 1000LL;
+	int64_t off_ms;
+
+	if (target_s < EPOCH_MIN_S || target_s > EPOCH_MAX_S)
+		return false;
+	off_ms = target_ms - wall_now_ms();
+	apply_clock_offset(off_ms, c->allow_setclock);
+	c->clk.synced = true;
+	copy_trimmed(c->clk.src, sizeof(c->clk.src), src ? src : "mqtt");
+	c->clk.stratum = stratum ? stratum : 8U;
+	c->clk.offset_ms = clamp_offset_ms(off_ms);
+	c->clk.rtt_ms = 0U;
+	c->clk.last_sync_mono_s = now_ms / 1000ULL;
+	c->clk.sync_count++;
+	if (out_off_ms)
+		*out_off_ms = c->clk.offset_ms;
+	return true;
+}
+
 void sntp_on_readable(struct sntp_client *c, uint64_t now_ms)
 {
 	uint8_t pkt[64];
@@ -216,12 +250,14 @@ void sntp_on_readable(struct sntp_client *c, uint64_t now_ms)
 	off_ms = ((t2 - t1) + (t3 - t4)) / 2LL;
 
 	c->waiting = false;
-	c->st.synced = true;
-	c->st.stratum = pkt[1];
-	c->st.offset_ms = clamp_offset_ms(off_ms);
-	c->st.rtt_ms = (now_ms >= c->tx_mono_ms) ? (uint32_t)(now_ms - c->tx_mono_ms) : 0U;
-	c->st.last_sync_mono_s = now_ms / 1000ULL;
-	c->st.sync_count++;
-	c->next_tx_ms = now_ms + ((off_ms > 10000LL || off_ms < -10000LL) ? SNTP_POLL_VERIFY_MS : SNTP_POLL_OK_MS);
+	c->clk.synced = true;
+	copy_trimmed(c->clk.src, sizeof(c->clk.src), "sntp");
+	c->clk.stratum = pkt[1];
+	c->clk.offset_ms = clamp_offset_ms(off_ms);
+	c->clk.rtt_ms = (now_ms >= c->tx_mono_ms) ? (uint32_t)(now_ms - c->tx_mono_ms) : 0U;
+	c->clk.last_sync_mono_s = now_ms / 1000ULL;
+	c->clk.sync_count++;
+	c->next_tx_ms = now_ms + ((off_ms > 10000LL || off_ms < -10000LL) ?
+				  SNTP_POLL_VERIFY_MS : SNTP_POLL_OK_MS);
 	apply_clock_offset(off_ms, c->allow_setclock);
 }

@@ -29,7 +29,10 @@ enum sfp_ddm_sel {
 	DDM_BIAS_CURRENT = 4,
 	DDM_TX_POWER = 5,
 	DDM_RX_POWER = 6,
-	DDM_ALARM_STATUS = 7
+	DDM_ALARM_STATUS = 7,
+	DDM_MONITOR_TYPE = 8,
+	DDM_LIMITS_A = 9,
+	DDM_LIMITS_B = 10
 };
 
 /* MIB counter indices matching kernel odi_switch_mib.c (mib_names[]). */

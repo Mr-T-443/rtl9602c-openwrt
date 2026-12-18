@@ -1,0 +1,19 @@
+# RTL9602C sfp-telem configuration (copy to /etc/config/sfp-telem.ini and chmod 600)
+# Both "key: value" and "key = value" formats are accepted.
+[mqtt]
+broker: 192.168.0.2:1883
+user:
+pass:
+client_id: rtl9602c-sfp
+prefix: sfp/onu
+keepalive_s: 30
+
+[telemetry]
+interval_ms: 2000
+on_demand: 0
+
+[time]
+# both | sntp | mqtt | off
+time_mode: both
+ntp_server: 192.168.0.2
+time_topic: sfp/onu/time
