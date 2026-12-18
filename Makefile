@@ -81,16 +81,20 @@ telem:
 	python3 tests/test-sfp-telem.py userspace/sfp-telem/sfp-telem-san
 	python3 tests/test-sfp-telem.py userspace/sfp-telem/sfp-telem
 	$(MAKE) -C userspace/sfp-telem clean
+	$(MAKE) -C userspace/odi-passwd clean host-san all
+	RUNNER='' bash userspace/test-passwd.sh userspace/odi-passwd/odi-passwd-san
+	RUNNER='' bash userspace/test-passwd.sh userspace/odi-passwd/odi-passwd
+	$(MAKE) -C userspace/odi-passwd clean
 
 image-epon:
 	PROFILE=headless-epon OUT_DIR=out/firmware-headless-epon scripts/assemble-firmware.sh
-	scripts/verify-firmware.sh --require-locked --require-headless-epon \
+	scripts/verify-firmware.sh --require-openwrt-auth --require-headless-epon \
 		--system-map build/odi-reconciled/build/kernel-618/System.map \
 		out/firmware-headless-epon/openwrt-rtl9602c-headless-epon-*.tar
 
 image:
 	scripts/assemble-firmware.sh
-	scripts/verify-firmware.sh --require-locked --require-openwrt \
+	scripts/verify-firmware.sh --require-openwrt-auth --require-openwrt \
 		--system-map build/odi-reconciled/build/kernel-618/System.map \
 		out/firmware/openwrt-rtl9602c-exp-*.tar
 
@@ -106,7 +110,7 @@ test:
 	grep -Ex '[a-f0-9]{64}  v[0-9]+\.[0-9]+\.[0-9]+\.tar' "$(CHECK)" | cut -c67- | grep -Fx '$(VERSION).tar'
 	git diff --check HEAD
 	for s in scripts/*.sh userspace/*.sh tests/*.sh; do bash -n "$$s"; done
-	for s in rootfs/openwrt/etc/scripts/*.sh rootfs/headless-epon/etc/scripts/*.sh; do sh -n "$$s"; done
+	for s in rootfs/common/etc/scripts/*.sh rootfs/openwrt/etc/scripts/*.sh rootfs/headless-epon/etc/scripts/*.sh; do sh -n "$$s"; done
 	$(MAKE) telem
 	python3 tests/xpon.py
 	node tests/view.cjs
@@ -115,7 +119,7 @@ test:
 audit: test
 	actionlint
 	@if command -v lizard >/dev/null 2>&1; then \
-		lizard -C 10 userspace/uhttpd_static_plugin.c userspace/sfp-telem/*.c \
+		lizard -C 10 userspace/uhttpd_static_plugin.c userspace/sfp-telem/*.c userspace/odi-passwd/*.c \
 			package/luci-app-xpon/files/www/luci-static/resources/view/status/xpon.js \
 			package/luci-app-xpon/files/www/luci-static/resources/view/status/include/25_xpon.js; \
 	fi

@@ -116,15 +116,25 @@ static void on_mqtt_connected(struct cmd_runtime *rt, uint64_t now_ms)
 	if (rt->cfg->time_mode != TIME_MODE_SNTP && rt->cfg->time_mode != TIME_MODE_OFF)
 		(void)mqtt_subscribe(rt->mq, rt->cfg->time_topic, 0);
 
+	sample_now(rt->ctx, rt->sntp, rt->mq, now_ms, &s);
 	snprintf(topic, sizeof(topic), "%s/status", rt->cfg->prefix);
 	n = format_status_jsonl(true, rt->ctx, buf, sizeof(buf));
 	(void)mqtt_publish(rt->mq, topic, buf, n, 1, true);
 
-	sample_now(rt->ctx, rt->sntp, rt->mq, now_ms, &s);
 	snprintf(topic, sizeof(topic), "%s/meta", rt->cfg->prefix);
 	n = format_meta_jsonl(rt->ctx, rt->cfg, &s, buf, sizeof(buf));
 	(void)mqtt_publish(rt->mq, topic, buf, n, 1, true);
+	rt->pub_slot_run = s.sys.slot_running;
+	rt->pub_slot_com = s.sys.slot_committed;
+	rt->pub_slot_nxt = s.sys.slot_next;
 	rt->request_pub_now = true;
+}
+
+static bool slot_changed(const struct cmd_runtime *rt, const struct sys_telem *sys)
+{
+	return sys->slot_running != rt->pub_slot_run ||
+	       sys->slot_committed != rt->pub_slot_com ||
+	       sys->slot_next != rt->pub_slot_nxt;
 }
 
 static void publish_periodic(struct cmd_runtime *rt, uint64_t now_ms)
@@ -135,8 +145,14 @@ static void publish_periodic(struct cmd_runtime *rt, uint64_t now_ms)
 	size_t n;
 
 	sample_now(rt->ctx, rt->sntp, rt->mq, now_ms, &s);
-	if (rt->request_meta_now) {
+	if (rt->request_meta_now || slot_changed(rt, &s.sys)) {
 		rt->request_meta_now = false;
+		rt->pub_slot_run = s.sys.slot_running;
+		rt->pub_slot_com = s.sys.slot_committed;
+		rt->pub_slot_nxt = s.sys.slot_next;
+		snprintf(topic, sizeof(topic), "%s/status", rt->cfg->prefix);
+		n = format_status_jsonl(true, rt->ctx, buf, sizeof(buf));
+		(void)mqtt_publish(rt->mq, topic, buf, n, 1, true);
 		snprintf(topic, sizeof(topic), "%s/meta", rt->cfg->prefix);
 		n = format_meta_jsonl(rt->ctx, rt->cfg, &s, buf, sizeof(buf));
 		(void)mqtt_publish(rt->mq, topic, buf, n, 1, true);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assemble a reproducible, ISA-audited, ROOT_PW=locked RTL9602C firmware image
+# Assemble a reproducible, ISA-audited RTL9602C firmware image (default ROOT_PW=openwrt)
 # for the ODI DFP-34X-2C2 reference 8 MiB dual-slot NOR layout.
 #
 # Profiles:
@@ -16,6 +16,7 @@ ODI=${ODI:-$ROOT/build/odi-reconciled}
 BUILD=${BUILD:-$ROOT/build}
 LUCI_SRC=${LUCI_SRC:-$BUILD/luci}
 PROFILE=${PROFILE:-openwrt-luci}
+ROOT_PW=${ROOT_PW:-openwrt}
 OUT_DIR=${OUT_DIR:-$ROOT/out/firmware}
 
 while [[ $# -gt 0 ]]; do
@@ -30,6 +31,11 @@ done
 case "$PROFILE" in
     openwrt-luci|headless-epon) ;;
     *) echo "assemble-firmware: invalid PROFILE '$PROFILE' (expected openwrt-luci|headless-epon)" >&2; exit 2 ;;
+esac
+
+case "$ROOT_PW" in
+    openwrt|locked) ;;
+    *) echo "assemble-firmware: invalid ROOT_PW '$ROOT_PW' (expected openwrt|locked)" >&2; exit 2 ;;
 esac
 
 case "$OUT_DIR" in
@@ -61,10 +67,11 @@ IPBIN=${IPBIN:-$ODI/out/ip}
 BIN_DIR=${BIN_DIR:-$ODI/out/bin}
 RT_BIN=${RT_BIN:-$BUILD/rt-bin}
 TELEM_BIN=${TELEM_BIN:-$BUILD/sfp-telem-mips}
+PASSWD_BIN=${PASSWD_BIN:-$BUILD/passwd-mips}
 
 die() { echo "assemble-firmware: $*" >&2; exit 1; }
 
-req_common=("$KERNEL" "$KCONFIG" "$SYSMAP" "$BUSYBOX" "$DROPBEAR" "$IPBIN" "$BIN_DIR/diag" "$BIN_DIR/nv" "$BIN_DIR/oamd")
+req_common=("$KERNEL" "$KCONFIG" "$SYSMAP" "$BUSYBOX" "$DROPBEAR" "$IPBIN" "$PASSWD_BIN" "$BIN_DIR/diag" "$BIN_DIR/nv" "$BIN_DIR/oamd")
 for req in "${req_common[@]}"; do
     [[ -f "$req" ]] || die "missing required input: $req"
 done
@@ -137,6 +144,10 @@ ln -sf dropbearmulti "$STAGE/sbin/dropbear"
 ln -sf dropbearmulti "$STAGE/sbin/dropbearkey"
 ln -sf ../sbin/dropbearmulti "$STAGE/bin/scp"
 install -m 755 "$IPBIN" "$STAGE/sbin/ip"
+install -m 755 "$PASSWD_BIN" "$STAGE/sbin/passwd"
+ln -sf ../sbin/passwd "$STAGE/bin/passwd"
+cp -a "$ROOT/rootfs/common/." "$STAGE/"
+chmod 755 "$STAGE/etc/scripts/svc-dropbear.sh"
 
 if [[ "$PROFILE" == "openwrt-luci" ]]; then
     mkdir -p "$STAGE"/{usr/libexec/rpcd,usr/share/rpcd/acl.d,usr/share/rpcd/ucode,usr/share/luci/menu.d,usr/share/ucode/luci,www}
@@ -236,7 +247,7 @@ else
 
     cat >> "$STAGE/etc/inittab" <<'INITTAB_EPON'
 
-# Native C11 JSONL telemetry + embedded standalone dashboard + SNTPv4 sync daemon
+# Native C11 MQTT 3.1.1 JSONL telemetry + remote cmds + SNTPv4/MQTT clock sync daemon
 ::respawn:/etc/scripts/svc-sfp-telem.sh
 INITTAB_EPON
 
@@ -262,7 +273,7 @@ OPENWRT_DEVICE_PRODUCT="DFP-34X-2C2 (RTL9602C)"
 OSREL_EOF
 ln -sf ../usr/lib/os-release "$STAGE/etc/os-release"
 
-echo "== Writing build metadata and locked root account =="
+echo "== Writing build metadata and root account (ROOT_PW=$ROOT_PW) =="
 cp "$KCONFIG" "$STAGE/etc/kernel-config"
 printf '%s -- %s\n' "$VERSION" "$(date -u -d "@$SOURCE_DATE_EPOCH" '+%a %d %b %Y %H:%M:%S UTC')" \
     > "$STAGE/etc/version"
@@ -274,7 +285,13 @@ printf '%s -- %s\n' "$VERSION" "$(date -u -d "@$SOURCE_DATE_EPOCH" '+%a %d %b %Y
     echo "qualification=experimental-unqualified"
 } > "$STAGE/etc/odi-build"
 
-"$ODI/image/gen-root-account.sh" "$STAGE" "$OUT_DIR" "$VERSION" locked
+if [[ "$ROOT_PW" == "locked" ]]; then
+    "$ODI/image/gen-root-account.sh" "$STAGE" "$OUT_DIR" "$VERSION" locked
+else
+    rm -f "$STAGE/etc/odi-keys-only" "$OUT_DIR"/root-password*.txt
+    printf 'root:x:0:0:root:/root:/bin/sh\n' > "$STAGE/etc/passwd"
+    chmod 644 "$STAGE/etc/passwd"
+fi
 ln -sf /etc/config/shadow "$STAGE/etc/shadow"
 
 echo "== Running RLX5281 ISA audit + allowlist over EVERY ELF in staged rootfs =="
@@ -333,11 +350,11 @@ TAR="$OUT_DIR/$VERSION.tar"
 tar_sha=$(sha256sum "$TAR" | cut -d' ' -f1)
 printf '%s  %s\n' "$tar_sha" "$(basename "$TAR")" > "$OUT_DIR/SHA256SUMS"
 
-python3 - "$ROOT" "$STAGE" "$OUT_DIR" "$VERSION" "$PROFILE" "$TAR" "$tar_sha" "$ksize" "$rsize" "${#elves[@]}" <<'PY_REPORT'
+python3 - "$ROOT" "$STAGE" "$OUT_DIR" "$VERSION" "$PROFILE" "$TAR" "$tar_sha" "$ksize" "$rsize" "${#elves[@]}" "$ROOT_PW" <<'PY_REPORT'
 import json, subprocess, sys
 from pathlib import Path
 
-root, stage, out_dir, version, profile, tar_path, tar_sha, ksize, rsize, elf_count = sys.argv[1:]
+root, stage, out_dir, version, profile, tar_path, tar_sha, ksize, rsize, elf_count, root_pw = sys.argv[1:]
 ksize, rsize, elf_count = int(ksize), int(rsize), int(elf_count)
 stage_p = Path(stage)
 
@@ -367,7 +384,7 @@ manifest = {
     "rootfs_spare_bytes": 2572288 - rsize,
     "elf_count_audited": elf_count,
     "isa_audit": "pass (isa-audit + isa-allowlist)",
-    "root_account": "locked",
+    "root_account": "locked" if root_pw == "locked" else "openwrt-blank-default",
     "qualification": "experimental-unqualified",
     "raw_directory_bytes": {
         "bin": dir_bytes("bin"),
@@ -393,7 +410,7 @@ lines = [
     "",
     f"* Archive SHA-256: `{tar_sha}`",
     f"* Audited ELFs (`isa-audit` + `isa-allowlist`): `{elf_count}` (all passed)",
-    f"* Root account: `locked` (no credential files emitted)",
+    f"* Root account: `{'locked (keys-only)' if root_pw == 'locked' else 'openwrt (blank password until passwd set + SSH keys)'}`",
     "",
     "| Directory | Uncompressed bytes |",
     "| --- | ---: |",

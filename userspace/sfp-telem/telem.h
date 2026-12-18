@@ -397,6 +397,9 @@ struct cmd_runtime {
 	struct sntp_client *sntp;
 	bool request_pub_now;
 	bool request_meta_now;
+	int pub_slot_run;
+	int pub_slot_com;
+	int pub_slot_nxt;
 	uint64_t reboot_at_ms;
 };
 

@@ -81,3 +81,12 @@ For lean production EPON deployments (keeping A/B dual-slot rollback, watchdog c
   * `<prefix>/cmd` → `<prefix>/ack` (QoS 1): allowlisted remote commands with structured JSONL ACKs (`ping`, `status`/`meta`, `pause`/`resume`, `set_interval`, `sync_time`, `set_time`, `oamd_restart`, `oamd_trace`, `slot_refresh`, `commit_slot` with `confirm:true` + running-slot check, `diag_logs`, and `reboot` with `confirm:true`).
   * `<prefix>/time` (QoS 0): optional MQTT epoch time broadcast (`{"epoch":...,"ms":...,"stratum":...}`) alongside RFC 4330 SNTPv4.
 * **Decoupled Offline LAN Console (`web/sfp-dashboard.html`):** Single self-contained HTML file with an embedded MQTT 3.1.1 WebSocket client (`ws://<broker>:9001`), zero CDN dependencies, browser-configured credentials, live sparklines, JSONL export, and remote command controls.
+
+### OpenWrt Default SSH Authentication (`dropbear -B` + `/sbin/passwd`)
+
+By default (`ROOT_PW=openwrt`), both `headless-epon` and `openwrt-luci` match standard OpenWrt login behavior:
+
+* `/etc/passwd` uses shadow authentication (`root:x:0:0:root:/root:/bin/sh`) with `/etc/shadow -> /etc/config/shadow` on `mtd3`.
+* `svc-dropbear.sh` seeds `/etc/config/shadow` with a blank root password (`root::0:0:99999:7:::`, `chmod 600`) once if absent (zero flash wear afterwards) and starts Dropbear with `-B`, allowing SSH keys and blank-password login until the user sets a password.
+* `/sbin/passwd` (static RLX5281-audited C11 binary, symlinked from `/bin/passwd`) atomically writes SHA-512 (`$6$`) hashes to `/var/config/shadow` (`0600` + `fsync` + `rename`) without touching read-only SquashFS `/etc`, and supports `passwd -d` (clear back to blank), `passwd -l` (lock), and `passwd -u` (unlock). Once a password is set, Dropbear automatically enforces it and rejects blank logins.
+* Strict keys-only builds remain available via `ROOT_PW=locked`.

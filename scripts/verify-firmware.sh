@@ -10,6 +10,7 @@ ROOTFS_LIMIT=2572288
 tarball=""
 sysmap=""
 require_locked=0
+require_openwrt_auth=0
 require_openwrt=0
 require_headless_epon=0
 
@@ -17,6 +18,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --system-map) sysmap=$2; shift 2 ;;
         --require-locked) require_locked=1; shift ;;
+        --require-openwrt-auth) require_openwrt_auth=1; shift ;;
         --require-openwrt) require_openwrt=1; shift ;;
         --require-headless-epon) require_headless_epon=1; shift ;;
         -*) echo "unknown option: $1" >&2; exit 2 ;;
@@ -121,7 +123,7 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 || "$req
     [[ -L "$fs/etc/config" ]] || { echo "FAIL: /etc/config symlink to /var/config missing" >&2; exit 1; }
 
     common_req=(
-        bin/busybox usr/bin/env sbin/init sbin/dropbearmulti sbin/ip
+        bin/busybox usr/bin/env sbin/init sbin/dropbearmulti sbin/ip sbin/passwd bin/passwd
         bin/nv bin/diag bin/oamd usr/lib/os-release
         etc/init.d/rcS etc/init.d/rcS.pon etc/inittab
         etc/scripts/slot-state.sh etc/scripts/trial-guard.sh etc/scripts/safe-mode.sh
@@ -201,9 +203,29 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 || "$req
         fi
     done < <(find "${scan_dirs[@]}" -type f | LC_ALL=C sort)
 
+    [[ "$(readlink "$fs/bin/passwd" 2>/dev/null || true)" == "../sbin/passwd" ]] || {
+        echo "FAIL: /bin/passwd must symlink to ../sbin/passwd" >&2
+        exit 1
+    }
+    [[ "$(readlink "$fs/etc/shadow" 2>/dev/null || true)" == "/etc/config/shadow" ]] || {
+        echo "FAIL: /etc/shadow must symlink to /etc/config/shadow" >&2
+        exit 1
+    }
+
     if [[ "$require_locked" -eq 1 ]]; then
         [[ -f "$fs/etc/odi-keys-only" ]] || { echo "FAIL: /etc/odi-keys-only missing on locked build" >&2; exit 1; }
         grep -q '^root:!:' "$fs/etc/passwd" || { echo "FAIL: root account is not locked in /etc/passwd" >&2; exit 1; }
+    fi
+    if [[ "$require_openwrt_auth" -eq 1 ]]; then
+        [[ ! -e "$fs/etc/odi-keys-only" ]] || { echo "FAIL: /etc/odi-keys-only must not exist on OpenWrt default-auth build" >&2; exit 1; }
+        grep -Fxq 'root:x:0:0:root:/root:/bin/sh' "$fs/etc/passwd" || {
+            echo "FAIL: /etc/passwd must use shadow auth (root:x:0:0:root:/root:/bin/sh)" >&2
+            exit 1
+        }
+        grep -q 'dropbear -B ' "$fs/etc/scripts/svc-dropbear.sh" || {
+            echo "FAIL: svc-dropbear.sh missing -B for OpenWrt blank-password-until-set behavior" >&2
+            exit 1
+        }
     fi
 
     sec_dirs=("$fs/etc")

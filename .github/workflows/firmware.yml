@@ -116,12 +116,14 @@ jobs:
             bash ../userspace/build-uci.sh
             bash ../userspace/build-ubus.sh
             bash ../userspace/build-runtime.sh
-            bash ../userspace/build-sfp-telem.sh'
+            bash ../userspace/build-sfp-telem.sh
+            bash ../userspace/build-passwd.sh'
 
       - name: Exercise sfp-telem-mips under QEMU MIPS (MQTT 3.1.1 JSONL + INI + no-HTML gate)
         run: |
           img=$(build/odi-reconciled/toolchain/image.sh diag)
           docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-sfp-telem.sh
+          docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-passwd.sh
 
       - name: Assemble deterministic firmware profiles (openwrt-luci + headless-epon) and enforce verification gates
         run: |
@@ -131,7 +133,7 @@ jobs:
 
           ver_epon="openwrt-rtl9602c-headless-epon-$sha"
           PROFILE=headless-epon VERSION="$ver_epon" OUT_DIR=out/firmware-headless-epon scripts/assemble-firmware.sh
-          scripts/verify-firmware.sh --require-locked --require-headless-epon \
+          scripts/verify-firmware.sh --require-openwrt-auth --require-headless-epon \
             --system-map build/odi-reconciled/build/kernel-618/System.map \
             "out/firmware-headless-epon/$ver_epon.tar"
           cat out/firmware-headless-epon/report.md >> "$GITHUB_STEP_SUMMARY"
@@ -139,7 +141,7 @@ jobs:
 
           ver_luci="openwrt-rtl9602c-exp-$sha"
           PROFILE=openwrt-luci VERSION="$ver_luci" OUT_DIR=out/firmware scripts/assemble-firmware.sh
-          scripts/verify-firmware.sh --require-locked --require-openwrt \
+          scripts/verify-firmware.sh --require-openwrt-auth --require-openwrt \
             --system-map build/odi-reconciled/build/kernel-618/System.map \
             "out/firmware/$ver_luci.tar"
           cat out/firmware/report.md >> "$GITHUB_STEP_SUMMARY"

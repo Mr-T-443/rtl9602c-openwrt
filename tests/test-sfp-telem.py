@@ -429,6 +429,13 @@ def main() -> int:
             t_mq = broker.wait_for(lambda m: m[0] == "sfp/onu/telemetry" and json.loads(m[1])["clk"]["src"] == "mqtt")
             assert json.loads(t_mq[1])["clk"]["str"] == 5
             print("  [PASS] MQTT remote commands (ping/set_interval/diag_logs/commit/reset) + MQTT time sync")
+
+            # Simulate boot-race / slot commit transition: update /var/run/odi-slot and confirm auto-republish
+            write_file(mock, "/var/run/odi-slot", "running=0\nprimary_sw_commit=0\nnext_boot=0\nother_slot_check=ok\n")
+            broker.publish_to_client("sfp/onu/cmd", json.dumps({"id": "c0", "cmd": "slot_refresh"}))
+            broker.wait_for(lambda m: m[0] == "sfp/onu/status" and m[3] is True and json.loads(m[1])["slot"] == 0)
+            broker.wait_for(lambda m: m[0] == "sfp/onu/meta" and m[3] is True and json.loads(m[1])["slot"]["c"] == 0)
+            print("  [PASS] retained sfp/onu/status and sfp/onu/meta auto-republish on slot change")
         finally:
             proc.send_signal(signal.SIGTERM)
             rc = proc.wait(timeout=5)
