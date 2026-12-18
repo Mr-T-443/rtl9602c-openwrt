@@ -1,5 +1,5 @@
 #!/bin/sh
-# Supervise sfp-telem (MQTT 3.1.1 JSONL telemetry + remote cmd + SNTP/MQTT clock sync).
+# Supervise sfp-telem (UDP + JSONL telemetry + remote cmds + boot/hourly time sync).
 # Safe-mode boots keep sfp-telem running even if sfp-telem.off is set on jffs2.
 [ -f /etc/config/sfp-telem.off ] && [ ! -f /var/run/safe-mode ] && exec /etc/scripts/respawn-off.sh
 [ -x /usr/sbin/sfp-telem ] || exec /etc/scripts/respawn-off.sh

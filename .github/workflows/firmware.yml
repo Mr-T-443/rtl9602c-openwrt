@@ -7,7 +7,6 @@ on:
       - 'rootfs/**'
       - 'port/**'
       - 'userspace/**'
-      - 'web/**'
       - 'package/luci-app-xpon/**'
       - 'scripts/reconcile-epon.sh'
       - 'scripts/assemble-firmware.sh'
@@ -119,7 +118,7 @@ jobs:
             bash ../userspace/build-sfp-telem.sh
             bash ../userspace/build-passwd.sh'
 
-      - name: Exercise sfp-telem-mips under QEMU MIPS (MQTT 3.1.1 JSONL + INI + no-HTML gate)
+      - name: Exercise sfp-telem-mips under QEMU MIPS (UDP+JSONL + INI + single-MTU + no-MQTT/HTML gate)
         run: |
           img=$(build/odi-reconciled/toolchain/image.sh diag)
           docker run --rm -v "$PWD:/src:ro" -w /src/build "$img" bash ../userspace/test-sfp-telem.sh

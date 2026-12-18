@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['userspace/**', 'web/**', 'package/luci-app-xpon/**', '.github/workflows/userspace.yml']
+    paths: ['userspace/**', 'package/luci-app-xpon/**', '.github/workflows/userspace.yml']
 permissions:
   contents: read
 jobs:

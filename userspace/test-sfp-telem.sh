@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end QEMU MIPS test for MQTT sfp-telem-mips (zero Python dependency).
+# End-to-end QEMU MIPS test for UDP+JSONL sfp-telem-mips (zero Python dependency).
 set -euo pipefail
 
 BIN=${1:-./sfp-telem-mips}
@@ -22,12 +22,12 @@ mkdir -p "$work/proc/odi_epon" "$work/proc/odi_wdt" "$work/proc/net" \
          "$work/var/run/respawn" "$work/etc"
 
 cat > "$work/sfp-telem.ini" <<'INI'
-broker: 127.0.0.1:1883
-user: testuser
-pass: testpass
-prefix: sfp/onu
+router: 127.0.0.1:4177
+local_port: 4178
+token: toksecret
 interval_ms: 1500
-time_mode: both
+time_sync: 1
+time_sync_s: 3600
 INI
 
 printf 'cpu  1000 10 500 8000 20 50 420 0 0 0\n' > "$work/proc/stat"
@@ -120,24 +120,23 @@ ctr etherStatsDropEvents 0
 ctr etherStatsCRCAlignErrors 0
 MIB
 
-echo "== 1. Verify zero embedded HTML/HTTP in sfp-telem binary =="
-! grep -qa 'Content-Encoding: gzip' "$BIN"
-! grep -qa '<!doctype html>' "$BIN"
-echo "  [PASS] no HTTP server or embedded HTML in binary"
+echo "== 1. Verify zero embedded HTML/HTTP/MQTT in sfp-telem binary =="
+! grep -qaE 'Content-Encoding: gzip|<!doctype html>|MQTT' "$BIN"
+echo "  [PASS] no HTTP server, embedded HTML, or MQTT in binary"
 
-echo "== 2. Oneshot JSONL + INI config + expanded diagnostics + privacy gate =="
+echo "== 2. Oneshot UDP-JSONL + MTU + INI + diagnostics + privacy gate =="
 one=$(run_bin -1 -c "$work/sfp-telem.ini" -R "$work")
-printf '%s\n' "$one" | grep -F '"tot":26752' >/dev/null
-printf '%s\n' "$one" | grep -F '"avail":20100' >/dev/null
-printf '%s\n' "$one" | grep -F '"wdt":{"ok":true,"fl":true,"dl":120' >/dev/null
-printf '%s\n' "$one" | grep -F '"rsp":{"st":1,"fast":0}' >/dev/null
+len=$(printf '%s\n' "$one" | wc -c)
+[ "$len" -le 1472 ]
+printf '%s\n' "$one" | grep -F '"t":"telem"' >/dev/null
+printf '%s\n' "$one" | grep -F '"mem":[26752,20100,' >/dev/null
+printf '%s\n' "$one" | grep -F '"wdt":[1,1,120,' >/dev/null
 printf '%s\n' "$one" | grep -F '"rx":-21.67' >/dev/null
 printf '%s\n' "$one" | grep -F '"tx":2.10' >/dev/null
-printf '%s\n' "$one" | grep -F '"fec":{"us":true,"ds":true,"cor":12,"unc":0}' >/dev/null
-printf '%s\n' "$one" | grep -F '"llid_ok":true,"llid":43' >/dev/null
-printf '%s\n' "$one" | grep -F '"oui":"00:13:25"' >/dev/null
-printf '%s\n' "$one" | grep -F '"br_rb":220913' >/dev/null
-printf '%s\n' "$one" | grep -F '"iv":1500' >/dev/null
+printf '%s\n' "$one" | grep -F '"fec":[1,1,12,0]' >/dev/null
+printf '%s\n' "$one" | grep -F '"ll":[1,43,1]' >/dev/null
+printf '%s\n' "$one" | grep -F '"00:13:25"' >/dev/null
+printf '%s\n' "$one" | grep -F '220913' >/dev/null
 ! printf '%s\n' "$one" | grep -iq 'aa:bb:cc:dd:ee:ff'
-! printf '%s\n' "$one" | grep -iq 'testpass'
-echo "  [PASS] QEMU MIPS oneshot JSONL, INI config, diagnostics & privacy checks"
+! printf '%s\n' "$one" | grep -iq 'toksecret'
+echo "  [PASS] QEMU MIPS oneshot UDP-JSONL ($len B <= 1472 MTU), INI, diagnostics & privacy checks"

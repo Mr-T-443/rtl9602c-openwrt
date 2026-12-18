@@ -7,8 +7,47 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+
+void ctx_init(struct telem_ctx *ctx, const char *root)
+{
+	int i;
+
+	memset(ctx, 0, sizeof(*ctx));
+	ctx->root = root ? root : "";
+	ctx->sw_fd = -1;
+	for (i = 0; i < CFD_COUNT; i++)
+		ctx->fds[i] = -1;
+	ctx->cached_slot_run = -1;
+	ctx->cached_slot_com = -1;
+	ctx->cached_slot_nxt = -1;
+	ctx->cached_soc_max_mc = 95000;
+	ctx->cached_soc_crit_mc = 110000;
+	copy_trimmed(ctx->cached_other_chk, sizeof(ctx->cached_other_chk), "unknown");
+	copy_trimmed(ctx->cached_fw, sizeof(ctx->cached_fw), "unknown");
+	copy_trimmed(ctx->cached_profile, sizeof(ctx->cached_profile), "headless-epon");
+	copy_trimmed(ctx->cached_serdes_mode, sizeof(ctx->cached_serdes_mode), "unknown");
+	copy_trimmed(ctx->cached_serdes_phase, sizeof(ctx->cached_serdes_phase), "unknown");
+	copy_trimmed(ctx->cached_sfp_mirror, sizeof(ctx->cached_sfp_mirror), "unknown");
+}
+
+void ctx_close(struct telem_ctx *ctx)
+{
+	int i;
+
+	if (ctx->sw_fd >= 0) {
+		close(ctx->sw_fd);
+		ctx->sw_fd = -1;
+	}
+	for (i = 0; i < CFD_COUNT; i++) {
+		if (ctx->fds[i] >= 0) {
+			close(ctx->fds[i]);
+			ctx->fds[i] = -1;
+		}
+	}
+}
 
 uint64_t mono_now_ms(void)
 {
@@ -19,6 +58,23 @@ uint64_t mono_now_ms(void)
 	return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
 }
 
+int64_t wall_now_ms(void)
+{
+	struct timeval tv;
+
+	if (gettimeofday(&tv, NULL) != 0)
+		return 0;
+	return (int64_t)tv.tv_sec * 1000LL + (int64_t)(tv.tv_usec / 1000L);
+}
+
+static void build_path(char *dst, size_t cap, const char *root, const char *rel)
+{
+	if (root && root[0])
+		snprintf(dst, cap, "%s%s", root, rel);
+	else
+		snprintf(dst, cap, "%s", rel);
+}
+
 int read_file_buf(const char *root, const char *rel, char *buf, size_t sz)
 {
 	char path[256];
@@ -27,10 +83,7 @@ int read_file_buf(const char *root, const char *rel, char *buf, size_t sz)
 
 	if (!buf || sz < 2)
 		return -1;
-	if (root && root[0])
-		snprintf(path, sizeof(path), "%s%s", root, rel);
-	else
-		snprintf(path, sizeof(path), "%s", rel);
+	build_path(path, sizeof(path), root, rel);
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return -1;
@@ -38,6 +91,29 @@ int read_file_buf(const char *root, const char *rel, char *buf, size_t sz)
 	close(fd);
 	if (n < 0)
 		return -1;
+	buf[n] = '\0';
+	return (int)n;
+}
+
+int read_cached_fd(struct telem_ctx *ctx, enum cached_fd_id id, const char *rel, char *buf, size_t sz)
+{
+	char path[256];
+	ssize_t n;
+
+	if (!buf || sz < 2 || id >= CFD_COUNT)
+		return -1;
+	if (ctx->fds[id] < 0) {
+		build_path(path, sizeof(path), ctx->root, rel);
+		ctx->fds[id] = open(path, O_RDONLY | O_CLOEXEC);
+		if (ctx->fds[id] < 0)
+			return -1;
+	}
+	n = pread(ctx->fds[id], buf, sz - 1, 0);
+	if (n < 0) {
+		close(ctx->fds[id]);
+		ctx->fds[id] = -1;
+		return -1;
+	}
 	buf[n] = '\0';
 	return (int)n;
 }
@@ -62,24 +138,68 @@ void copy_trimmed(char *dst, size_t dsz, const char *src)
 	dst[n] = '\0';
 }
 
-static bool parse_cpu_stat(const char *root, struct cpu_raw *out)
+uint64_t parse_u64_fast(const char *p, const char **endp)
 {
-	char buf[512];
-	unsigned long long u = 0, ni = 0, sy = 0, id = 0, io = 0, ir = 0, si = 0;
+	uint64_t v = 0;
+
+	while (*p == ' ' || *p == '\t')
+		p++;
+	while ((unsigned)(*p - '0') < 10U) {
+		v = v * 10ULL + (uint64_t)(*p - '0');
+		p++;
+	}
+	if (endp)
+		*endp = p;
+	return v;
+}
+
+static int hex_nibble(unsigned c)
+{
+	if (c >= '0' && c <= '9')
+		return (int)(c - '0');
+	if (c >= 'a' && c <= 'f')
+		return (int)(c - 'a' + 10U);
+	if (c >= 'A' && c <= 'F')
+		return (int)(c - 'A' + 10U);
+	return -1;
+}
+
+uint64_t parse_hex_fast(const char *p, const char **endp)
+{
+	uint64_t v = 0;
+	int d;
+
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+		p += 2;
+	while ((d = hex_nibble((unsigned char)*p)) >= 0) {
+		v = (v << 4) | (uint64_t)d;
+		p++;
+	}
+	if (endp)
+		*endp = p;
+	return v;
+}
+
+static bool parse_cpu_stat(struct telem_ctx *ctx, struct cpu_raw *out)
+{
+	char buf[256];
+	const char *p;
 
 	memset(out, 0, sizeof(*out));
-	if (read_file_buf(root, "/proc/stat", buf, sizeof(buf)) <= 0)
+	if (read_cached_fd(ctx, CFD_STAT, "/proc/stat", buf, sizeof(buf)) <= 0)
 		return false;
-	if (sscanf(buf, "cpu %llu %llu %llu %llu %llu %llu %llu",
-		   &u, &ni, &sy, &id, &io, &ir, &si) < 4)
+	if (memcmp(buf, "cpu ", 4) != 0)
 		return false;
-	out->user = u;
-	out->nice = ni;
-	out->sys = sy;
-	out->idle = id;
-	out->iowait = io;
-	out->irq = ir;
-	out->softirq = si;
+	p = buf + 4;
+	out->user = parse_u64_fast(p, &p);
+	out->nice = parse_u64_fast(p, &p);
+	out->sys = parse_u64_fast(p, &p);
+	out->idle = parse_u64_fast(p, &p);
+	out->iowait = parse_u64_fast(p, &p);
+	out->irq = parse_u64_fast(p, &p);
+	out->softirq = parse_u64_fast(p, &p);
 	out->valid = true;
 	return true;
 }
@@ -98,7 +218,7 @@ static void update_cpu_pct(struct telem_ctx *ctx, struct sys_telem *out)
 	struct cpu_raw cur;
 	uint64_t du, ds, di, dsi, dt;
 
-	if (!parse_cpu_stat(ctx->root, &cur))
+	if (!parse_cpu_stat(ctx, &cur))
 		return;
 	if (!ctx->prev_cpu.valid) {
 		ctx->prev_cpu = cur;
@@ -124,87 +244,99 @@ static void update_cpu_pct(struct telem_ctx *ctx, struct sys_telem *out)
 
 static void parse_mem_line(const char *p, struct sys_telem *out)
 {
-	unsigned long val = 0;
-
-	if (sscanf(p, "MemTotal: %lu", &val) == 1)
-		out->mem_total_kb = (uint32_t)val;
-	else if (sscanf(p, "MemFree: %lu", &val) == 1)
-		out->mem_free_kb = (uint32_t)val;
-	else if (sscanf(p, "MemAvailable: %lu", &val) == 1)
-		out->mem_avail_kb = (uint32_t)val;
-	else if (sscanf(p, "Cached: %lu", &val) == 1)
-		out->mem_cached_kb = (uint32_t)val;
-	else if (sscanf(p, "Slab: %lu", &val) == 1)
-		out->mem_slab_kb = (uint32_t)val;
+	if (p[0] == 'M') {
+		if (memcmp(p, "MemTotal:", 9) == 0)
+			out->mem_total_kb = (uint32_t)parse_u64_fast(p + 9, NULL);
+		else if (memcmp(p, "MemFree:", 8) == 0)
+			out->mem_free_kb = (uint32_t)parse_u64_fast(p + 8, NULL);
+		else if (memcmp(p, "MemAvailable:", 13) == 0)
+			out->mem_avail_kb = (uint32_t)parse_u64_fast(p + 13, NULL);
+	} else if (p[0] == 'C' && memcmp(p, "Cached:", 7) == 0) {
+		out->mem_cached_kb = (uint32_t)parse_u64_fast(p + 7, NULL);
+	} else if (p[0] == 'S' && memcmp(p, "Slab:", 5) == 0) {
+		out->mem_slab_kb = (uint32_t)parse_u64_fast(p + 5, NULL);
+	}
 }
 
-static void parse_meminfo(const char *root, struct sys_telem *out)
+static void parse_meminfo(struct telem_ctx *ctx, struct sys_telem *out)
 {
-	char buf[2048];
+	char buf[1536];
 	char *p, *nl;
 
-	if (read_file_buf(root, "/proc/meminfo", buf, sizeof(buf)) <= 0)
+	if (read_cached_fd(ctx, CFD_MEMINFO, "/proc/meminfo", buf, sizeof(buf)) <= 0)
 		return;
-	p = buf;
-	while (*p) {
+	for (p = buf; *p; p = nl + 1) {
 		nl = strchr(p, '\n');
 		if (nl)
 			*nl = '\0';
 		parse_mem_line(p, out);
 		if (!nl)
 			break;
-		p = nl + 1;
 	}
 }
 
-static uint32_t read_self_rss_kb(void)
+static uint32_t read_self_rss_kb(struct telem_ctx *ctx)
 {
 	char buf[1024];
 	char *hit;
-	unsigned long val = 0;
 
-	if (read_file_buf("", "/proc/self/status", buf, sizeof(buf)) <= 0)
+	if (read_cached_fd(ctx, CFD_SELF_STATUS, "/proc/self/status", buf, sizeof(buf)) <= 0)
 		return 0;
 	hit = strstr(buf, "VmRSS:");
-	if (hit && sscanf(hit, "VmRSS: %lu", &val) == 1)
-		return (uint32_t)val;
-	return 0;
+	return hit ? (uint32_t)parse_u64_fast(hit + 6, NULL) : 0;
 }
 
-static void parse_load_uptime(const char *root, struct sys_telem *out)
+static void copy_tok(char *dst, size_t cap, const char **pp)
+{
+	const char *p = *pp;
+	size_t n = 0;
+
+	while (*p == ' ' || *p == '\t')
+		p++;
+	while (*p && *p != ' ' && *p != '\t' && *p != '\n' && n + 1 < cap)
+		dst[n++] = *p++;
+	dst[n] = '\0';
+	*pp = p;
+}
+
+static void parse_load_uptime(struct telem_ctx *ctx, struct sys_telem *out)
 {
 	char buf[128];
-	unsigned long up_s = 0;
+	const char *p;
 
-	if (read_file_buf(root, "/proc/uptime", buf, sizeof(buf)) > 0) {
-		if (sscanf(buf, "%lu", &up_s) == 1)
-			out->uptime_s = (uint64_t)up_s;
-	}
+	if (read_cached_fd(ctx, CFD_UPTIME, "/proc/uptime", buf, sizeof(buf)) > 0)
+		out->uptime_s = parse_u64_fast(buf, NULL);
 	copy_trimmed(out->load1, sizeof(out->load1), "0.00");
 	copy_trimmed(out->load5, sizeof(out->load5), "0.00");
 	copy_trimmed(out->load15, sizeof(out->load15), "0.00");
-	if (read_file_buf(root, "/proc/loadavg", buf, sizeof(buf)) > 0)
-		sscanf(buf, "%11s %11s %11s", out->load1, out->load5, out->load15);
+	if (read_cached_fd(ctx, CFD_LOADAVG, "/proc/loadavg", buf, sizeof(buf)) > 0) {
+		p = buf;
+		copy_tok(out->load1, sizeof(out->load1), &p);
+		copy_tok(out->load5, sizeof(out->load5), &p);
+		copy_tok(out->load15, sizeof(out->load15), &p);
+	}
 }
 
-static void collect_wdt(const char *root, struct wdt_telem *w)
+static void collect_wdt(struct telem_ctx *ctx, struct wdt_telem *w)
 {
-	char buf[256];
-	unsigned int ok = 0, dl = 0, fl = 0;
+	char buf[128];
 	const char *p;
 
 	memset(w, 0, sizeof(*w));
-	if (read_file_buf(root, "/proc/odi_wdt/userland_ok", buf, sizeof(buf)) > 0) {
-		if (sscanf(buf, "userland_ok=%u deadline=%u", &ok, &dl) >= 1) {
-			w->userland_ok = ok != 0;
-			w->deadline_s = dl;
-		}
+	if (read_cached_fd(ctx, CFD_WDT_OK, "/proc/odi_wdt/userland_ok", buf, sizeof(buf)) > 0) {
+		p = strstr(buf, "userland_ok=");
+		if (p)
+			w->userland_ok = parse_u64_fast(p + 12, NULL) != 0;
+		p = strstr(buf, "deadline=");
+		if (p)
+			w->deadline_s = (uint32_t)parse_u64_fast(p + 9, NULL);
 	}
-	if (read_file_buf(root, "/proc/odi_wdt/watchdog_flag", buf, sizeof(buf)) > 0) {
-		if (sscanf(buf, "watchdog_flag=%u", &fl) == 1)
-			w->flag = fl != 0;
+	if (read_cached_fd(ctx, CFD_WDT_FLAG, "/proc/odi_wdt/watchdog_flag", buf, sizeof(buf)) > 0) {
+		p = strstr(buf, "watchdog_flag=");
+		if (p)
+			w->flag = parse_u64_fast(p + 14, NULL) != 0;
 	}
-	if (read_file_buf(root, "/proc/odi_wdt/clients", buf, sizeof(buf)) > 0) {
+	if (read_file_buf(ctx->root, "/proc/odi_wdt/clients", buf, sizeof(buf)) > 0) {
 		for (p = buf; *p; p++) {
 			if (*p == '\n')
 				w->clients++;
@@ -212,49 +344,67 @@ static void collect_wdt(const char *root, struct wdt_telem *w)
 	}
 }
 
-static void collect_respawns(const char *root, struct sys_telem *out)
+static void collect_respawns(const char *root, uint32_t *starts, uint32_t *fast)
 {
 	char dir_path[256], rel[160], buf[256];
 	DIR *d;
 	struct dirent *de;
 
-	if (root && root[0])
-		snprintf(dir_path, sizeof(dir_path), "%s/var/run/respawn", root);
-	else
-		snprintf(dir_path, sizeof(dir_path), "/var/run/respawn");
+	*starts = 0;
+	*fast = 0;
+	build_path(dir_path, sizeof(dir_path), root, "/var/run/respawn");
 	d = opendir(dir_path);
 	if (!d)
 		return;
 	while ((de = readdir(d)) != NULL) {
-		unsigned int st = 0, fs = 0;
+		const char *p;
 
 		if (de->d_name[0] == '.')
 			continue;
 		snprintf(rel, sizeof(rel), "/var/run/respawn/%.64s", de->d_name);
 		if (read_file_buf(root, rel, buf, sizeof(buf)) <= 0)
 			continue;
-		if (strstr(buf, "starts="))
-			(void)sscanf(strstr(buf, "starts="), "starts=%u", &st);
-		if (strstr(buf, "fast="))
-			(void)sscanf(strstr(buf, "fast="), "fast=%u", &fs);
-		out->respawn_starts += st;
-		out->respawn_fast += fs;
+		p = strstr(buf, "starts=");
+		if (p)
+			*starts += (uint32_t)parse_u64_fast(p + 7, NULL);
+		p = strstr(buf, "fast=");
+		if (p)
+			*fast += (uint32_t)parse_u64_fast(p + 5, NULL);
 	}
 	closedir(d);
 }
 
-static void parse_slot_kv(struct telem_ctx *ctx, const char *line)
+static void parse_slot_kv(struct telem_ctx *ctx, const char *ln)
 {
-	int v;
+	if (memcmp(ln, "running=", 8) == 0)
+		ctx->cached_slot_run = atoi(ln + 8);
+	else if (memcmp(ln, "primary_sw_commit=", 18) == 0)
+		ctx->cached_slot_com = atoi(ln + 18);
+	else if (memcmp(ln, "next_boot=", 10) == 0)
+		ctx->cached_slot_nxt = atoi(ln + 10);
+	else if (memcmp(ln, "other_slot_check=", 17) == 0)
+		copy_trimmed(ctx->cached_other_chk, sizeof(ctx->cached_other_chk), ln + 17);
+}
 
-	if (sscanf(line, "running=%d", &v) == 1)
-		ctx->cached_slot_run = v;
-	else if (sscanf(line, "primary_sw_commit=%d", &v) == 1)
-		ctx->cached_slot_com = v;
-	else if (sscanf(line, "next_boot=%d", &v) == 1)
-		ctx->cached_slot_nxt = v;
-	else if (strncmp(line, "other_slot_check=", 17) == 0)
-		copy_trimmed(ctx->cached_other_chk, sizeof(ctx->cached_other_chk), line + 17);
+static void read_static_build_info(struct telem_ctx *ctx)
+{
+	char buf[256];
+
+	if (read_file_buf(ctx->root, "/etc/version", buf, sizeof(buf)) > 0) {
+		char *sp = strstr(buf, " -- ");
+		if (sp)
+			*sp = '\0';
+		copy_trimmed(ctx->cached_fw, sizeof(ctx->cached_fw), buf);
+	}
+	if (read_file_buf(ctx->root, "/etc/odi-build", buf, sizeof(buf)) > 0) {
+		char *pr = strstr(buf, "profile=");
+		if (pr)
+			copy_trimmed(ctx->cached_profile, sizeof(ctx->cached_profile), pr + 8);
+	}
+	if (read_file_buf(ctx->root, "/sys/class/hwmon/hwmon0/temp1_max", buf, sizeof(buf)) > 0)
+		ctx->cached_soc_max_mc = atoi(buf);
+	if (read_file_buf(ctx->root, "/sys/class/hwmon/hwmon0/temp1_crit", buf, sizeof(buf)) > 0)
+		ctx->cached_soc_crit_mc = atoi(buf);
 }
 
 void refresh_slot_meta(struct telem_ctx *ctx)
@@ -262,37 +412,21 @@ void refresh_slot_meta(struct telem_ctx *ctx)
 	char buf[1024];
 	char *p, *nl;
 
+	if (!ctx->meta_loaded)
+		read_static_build_info(ctx);
 	ctx->cached_slot_run = -1;
 	ctx->cached_slot_com = -1;
 	ctx->cached_slot_nxt = -1;
 	copy_trimmed(ctx->cached_other_chk, sizeof(ctx->cached_other_chk), "unknown");
-	copy_trimmed(ctx->cached_fw, sizeof(ctx->cached_fw), "unknown");
-	copy_trimmed(ctx->cached_profile, sizeof(ctx->cached_profile), "headless-epon");
-
 	if (read_file_buf(ctx->root, "/var/run/odi-slot", buf, sizeof(buf)) > 0) {
-		p = buf;
-		while (*p) {
+		for (p = buf; *p; p = nl + 1) {
 			nl = strchr(p, '\n');
 			if (nl)
 				*nl = '\0';
 			parse_slot_kv(ctx, p);
 			if (!nl)
 				break;
-			p = nl + 1;
 		}
-	}
-	if (read_file_buf(ctx->root, "/etc/version", buf, sizeof(buf)) > 0) {
-		char *sp = strstr(buf, " -- ");
-
-		if (sp)
-			*sp = '\0';
-		copy_trimmed(ctx->cached_fw, sizeof(ctx->cached_fw), buf);
-	}
-	if (read_file_buf(ctx->root, "/etc/odi-build", buf, sizeof(buf)) > 0) {
-		char *pr = strstr(buf, "profile=");
-
-		if (pr)
-			copy_trimmed(ctx->cached_profile, sizeof(ctx->cached_profile), pr + 8);
 	}
 	ctx->meta_loaded = true;
 }
@@ -300,18 +434,25 @@ void refresh_slot_meta(struct telem_ctx *ctx)
 void collect_sys(struct telem_ctx *ctx, struct sys_telem *out)
 {
 	struct timespec wall;
+	bool do_slow = !ctx->slow_loaded || (ctx->seq % 10ULL) == 0ULL;
 
 	memset(out, 0, sizeof(*out));
 	if (clock_gettime(CLOCK_REALTIME, &wall) == 0 && wall.tv_sec > 0)
 		out->epoch_s = (uint64_t)wall.tv_sec;
-	if (!ctx->meta_loaded || ctx->cached_slot_run < 0 || (ctx->seq % 30ULL) == 0ULL)
+	if (!ctx->meta_loaded || ctx->cached_slot_run < 0 || (ctx->seq % 15ULL) == 0ULL)
 		refresh_slot_meta(ctx);
 	update_cpu_pct(ctx, out);
-	parse_meminfo(ctx->root, out);
-	out->rss_kb = read_self_rss_kb();
-	parse_load_uptime(ctx->root, out);
-	collect_wdt(ctx->root, &out->wdt);
-	collect_respawns(ctx->root, out);
+	parse_meminfo(ctx, out);
+	parse_load_uptime(ctx, out);
+	if (do_slow) {
+		ctx->cached_rss_kb = read_self_rss_kb(ctx);
+		collect_wdt(ctx, &ctx->cached_wdt);
+		collect_respawns(ctx->root, &ctx->cached_rsp_st, &ctx->cached_rsp_fast);
+	}
+	out->rss_kb = ctx->cached_rss_kb;
+	out->wdt = ctx->cached_wdt;
+	out->respawn_starts = ctx->cached_rsp_st;
+	out->respawn_fast = ctx->cached_rsp_fast;
 	out->slot_running = ctx->cached_slot_run;
 	out->slot_committed = ctx->cached_slot_com;
 	out->slot_next = ctx->cached_slot_nxt;
@@ -322,72 +463,67 @@ void collect_sys(struct telem_ctx *ctx, struct sys_telem *out)
 
 static void parse_nic_line(const char *ln, struct nic_telem *out)
 {
-	unsigned long long v = 0;
-
-	if (sscanf(ln, "irq_entries %llu", &v) == 1)
-		out->irq_entries = v;
-	else if (sscanf(ln, "napi_polls %llu", &v) == 1)
-		out->napi_polls = v;
-	else if (sscanf(ln, "rx_taken %llu", &v) == 1)
-		out->rx_taken = v;
-	else if (sscanf(ln, "rx_pon_dropped %llu", &v) == 1)
-		out->rx_pon_drop = v;
-	else if (sscanf(ln, "rx_missed %llu", &v) == 1)
-		out->rx_missed = v;
-	else if (sscanf(ln, "storm_tripped %llu", &v) == 1)
-		out->storm_tripped = (uint32_t)v;
+	if (memcmp(ln, "irq_entries ", 12) == 0)
+		out->irq_entries = parse_u64_fast(ln + 12, NULL);
+	else if (memcmp(ln, "napi_polls ", 11) == 0)
+		out->napi_polls = parse_u64_fast(ln + 11, NULL);
+	else if (memcmp(ln, "storm_tripped ", 14) == 0)
+		out->storm_tripped = (uint32_t)parse_u64_fast(ln + 14, NULL);
+	else if (memcmp(ln, "rx_taken ", 9) == 0)
+		out->rx_taken = parse_u64_fast(ln + 9, NULL);
+	else if (memcmp(ln, "rx_pon_dropped ", 15) == 0)
+		out->rx_pon_drop = parse_u64_fast(ln + 15, NULL);
+	else if (memcmp(ln, "rx_missed ", 10) == 0)
+		out->rx_missed = parse_u64_fast(ln + 10, NULL);
 }
 
-static void parse_br0_dev(const char *root, struct nic_telem *out)
+static void parse_br0_dev(struct telem_ctx *ctx, struct nic_telem *out)
 {
-	char buf[2048];
-	char *p, *nl;
+	char buf[1536];
+	char *hit;
+	const char *p;
+	uint64_t rb, re, rd, tb, te, td;
 
-	if (read_file_buf(root, "/proc/net/dev", buf, sizeof(buf)) <= 0)
+	if (read_cached_fd(ctx, CFD_NET_DEV, "/proc/net/dev", buf, sizeof(buf)) <= 0)
 		return;
-	p = buf;
-	while (*p) {
-		unsigned long long rb = 0, rp = 0, re = 0, rd = 0;
-		unsigned long long tb = 0, tp = 0, te = 0, td = 0;
-
-		nl = strchr(p, '\n');
-		if (nl)
-			*nl = '\0';
-		while (*p == ' ')
-			p++;
-		if (strncmp(p, "br0:", 4) == 0 &&
-		    sscanf(p + 4, "%llu %llu %llu %llu %*u %*u %*u %*u %llu %llu %llu %llu",
-			   &rb, &rp, &re, &rd, &tb, &tp, &te, &td) == 8) {
-			out->br_rx_bytes = rb;
-			out->br_tx_bytes = tb;
-			out->br_rx_err = re + rd;
-			out->br_tx_err = te + td;
-			break;
-		}
-		if (!nl)
-			break;
-		p = nl + 1;
-	}
+	hit = strstr(buf, "br0:");
+	if (!hit)
+		return;
+	p = hit + 4;
+	rb = parse_u64_fast(p, &p);
+	(void)parse_u64_fast(p, &p); /* rx pkts */
+	re = parse_u64_fast(p, &p);
+	rd = parse_u64_fast(p, &p);
+	(void)parse_u64_fast(p, &p); /* fifo */
+	(void)parse_u64_fast(p, &p); /* frame */
+	(void)parse_u64_fast(p, &p); /* comp */
+	(void)parse_u64_fast(p, &p); /* mcast */
+	tb = parse_u64_fast(p, &p);
+	(void)parse_u64_fast(p, &p); /* tx pkts */
+	te = parse_u64_fast(p, &p);
+	td = parse_u64_fast(p, &p);
+	out->br_rx_bytes = rb;
+	out->br_tx_bytes = tb;
+	out->br_rx_err = re + rd;
+	out->br_tx_err = te + td;
 }
 
-void collect_nic_mgmt(const char *root, struct nic_telem *out)
+void collect_nic_mgmt(struct telem_ctx *ctx, struct nic_telem *out)
 {
-	char buf[1024];
+	char buf[768];
 	char *p, *nl;
 
 	memset(out, 0, sizeof(*out));
-	if (read_file_buf(root, "/proc/odi_nic", buf, sizeof(buf)) > 0) {
+	if (read_cached_fd(ctx, CFD_ODI_NIC, "/proc/odi_nic", buf, sizeof(buf)) > 0) {
 		out->ok = true;
-		p = buf;
-		while (*p) {
+		for (p = buf; *p; p = nl + 1) {
 			nl = strchr(p, '\n');
 			if (nl)
 				*nl = '\0';
 			parse_nic_line(p, out);
 			if (!nl)
 				break;
-			p = nl + 1;
 		}
 	}
-	parse_br0_dev(root, out);
+	parse_br0_dev(ctx, out);
 }

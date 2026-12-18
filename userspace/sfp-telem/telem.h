@@ -6,33 +6,38 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TELEM_LINE_MAX      2560
-#define TELEM_ACK_MAX       2048
+#define TELEM_LINE_MAX      1460
+#define TELEM_META_MAX      1460
+#define TELEM_ACK_MAX       1460
 #define TELEM_STR_SHORT     32
 #define TELEM_STR_MED       64
-#define TELEM_TOPIC_MAX     96
+#define TIME_SYNC_HOURLY_MS 3600000ULL
+#define META_REFRESH_MS     300000ULL
 
-enum time_sync_mode {
-	TIME_MODE_BOTH = 0,
-	TIME_MODE_SNTP = 1,
-	TIME_MODE_MQTT = 2,
-	TIME_MODE_OFF  = 3
+enum cached_fd_id {
+	CFD_STAT = 0,
+	CFD_MEMINFO,
+	CFD_UPTIME,
+	CFD_LOADAVG,
+	CFD_SELF_STATUS,
+	CFD_EPON_STATUS,
+	CFD_ODI_NIC,
+	CFD_NET_DEV,
+	CFD_HWMON_TEMP,
+	CFD_WDT_OK,
+	CFD_WDT_FLAG,
+	CFD_COUNT
 };
 
 struct app_cfg {
 	char config_path[128];
-	char broker[TELEM_STR_MED];
-	uint16_t port;
-	char user[TELEM_STR_MED];
-	char pass[TELEM_STR_MED];
-	char client_id[TELEM_STR_MED];
-	char prefix[TELEM_STR_MED];
-	char time_topic[TELEM_TOPIC_MAX];
-	char ntp_server[TELEM_STR_MED];
-	uint16_t ntp_port;
+	char router_ip[TELEM_STR_MED];
+	uint16_t router_port;
+	uint16_t local_port;
+	char token[TELEM_STR_MED];
 	uint32_t interval_ms;
-	uint16_t keepalive_s;
-	enum time_sync_mode time_mode;
+	uint32_t time_sync_s;
+	bool time_sync;
 	bool paused;
 	const char *root;
 	bool oneshot;
@@ -142,10 +147,6 @@ struct port_mib {
 	uint64_t tx_bytes;
 	uint64_t rx_pkts;
 	uint64_t tx_pkts;
-	uint64_t rx_bcast;
-	uint64_t tx_bcast;
-	uint64_t rx_mcast;
-	uint64_t tx_mcast;
 	uint64_t rx_discards;
 	uint64_t tx_discards;
 	uint64_t drop_events;
@@ -236,7 +237,7 @@ struct sys_telem {
 
 struct clk_telem {
 	bool synced;
-	char src[16];
+	char src[12];
 	uint8_t stratum;
 	int32_t offset_ms;
 	uint32_t rtt_ms;
@@ -245,10 +246,11 @@ struct clk_telem {
 	uint32_t err_count;
 };
 
-struct mqtt_stats {
-	uint32_t reconnects;
-	uint32_t pub_ok;
-	uint32_t pub_drop;
+struct udp_stats {
+	uint32_t tx_ok;
+	uint32_t tx_err;
+	uint32_t rx_ok;
+	uint32_t rx_bad;
 	uint32_t cmd_ok;
 	uint32_t cmd_err;
 	uint32_t interval_ms;
@@ -263,12 +265,13 @@ struct telem_sample {
 	struct epon_telem epon;
 	struct sw_telem sw;
 	struct clk_telem clk;
-	struct mqtt_stats mq;
+	struct udp_stats udp;
 };
 
 struct telem_ctx {
 	const char *root;
 	int sw_fd;
+	int fds[CFD_COUNT];
 	struct cpu_raw prev_cpu;
 	uint64_t prev_mono_ms;
 	uint64_t prev_uni_rx_b;
@@ -281,29 +284,78 @@ struct telem_ctx {
 	uint64_t prev_pon_tx_p;
 	bool prev_mib_ok;
 	bool meta_loaded;
+	bool slow_loaded;
 	int cached_slot_run;
 	int cached_slot_com;
 	int cached_slot_nxt;
 	char cached_other_chk[TELEM_STR_SHORT];
 	char cached_fw[TELEM_STR_MED];
 	char cached_profile[TELEM_STR_SHORT];
+	int32_t cached_soc_max_mc;
+	int32_t cached_soc_crit_mc;
+	uint8_t cached_soc_al;
+	uint32_t cached_rss_kb;
+	struct wdt_telem cached_wdt;
+	uint32_t cached_rsp_st;
+	uint32_t cached_rsp_fast;
+	bool cached_host_link;
+	bool cached_host_pause;
+	bool cached_host_autoneg;
+	bool cached_host_forced;
+	char cached_serdes_mode[TELEM_STR_SHORT];
+	char cached_serdes_phase[TELEM_STR_SHORT];
+	char cached_sfp_mirror[TELEM_STR_SHORT];
 	struct ddm_limits ddm_lim;
 	uint64_t seq;
+};
+
+struct udp_peer {
+	int fd;
+	uint32_t peer_ip_be;
+	uint16_t peer_port;
+	uint16_t local_port;
+	bool allow_setclock;
+	uint32_t time_req_id;
+	uint64_t time_tx_mono_ms;
+	int64_t time_t1_ms;
+	uint64_t next_time_ms;
+	bool time_waiting;
+	bool time_enabled;
+	uint32_t time_period_s;
+	struct clk_telem clk;
+	struct udp_stats stats;
+};
+
+struct cmd_runtime {
+	struct app_cfg *cfg;
+	struct telem_ctx *ctx;
+	struct udp_peer *peer;
+	bool request_pub_now;
+	bool request_meta_now;
+	int pub_slot_run;
+	int pub_slot_com;
+	int pub_slot_nxt;
+	uint64_t reboot_at_ms;
 };
 
 /* config.c */
 void cfg_defaults(struct app_cfg *cfg);
 bool cfg_load_ini(struct app_cfg *cfg, const char *path);
-void cfg_parse_broker_spec(struct app_cfg *cfg, const char *spec);
-const char *time_mode_name(enum time_sync_mode m);
+void cfg_parse_dest(struct app_cfg *cfg, const char *spec);
 
 /* collect_sys.c */
+void ctx_init(struct telem_ctx *ctx, const char *root);
+void ctx_close(struct telem_ctx *ctx);
 int read_file_buf(const char *root, const char *rel, char *buf, size_t sz);
+int read_cached_fd(struct telem_ctx *ctx, enum cached_fd_id id, const char *rel, char *buf, size_t sz);
 void copy_trimmed(char *dst, size_t dsz, const char *src);
+uint64_t parse_u64_fast(const char *p, const char **endp);
+uint64_t parse_hex_fast(const char *p, const char **endp);
 uint64_t mono_now_ms(void);
+int64_t wall_now_ms(void);
 void refresh_slot_meta(struct telem_ctx *ctx);
 void collect_sys(struct telem_ctx *ctx, struct sys_telem *out);
-void collect_nic_mgmt(const char *root, struct nic_telem *out);
+void collect_nic_mgmt(struct telem_ctx *ctx, struct nic_telem *out);
 
 /* collect_pon.c */
 int32_t ddm_raw_to_mdbm(uint32_t raw_uw10);
@@ -316,95 +368,25 @@ void collect_switch(struct telem_ctx *ctx, uint64_t now_ms, struct sw_telem *out
 size_t format_telem_jsonl(const struct telem_sample *s, char *buf, size_t cap);
 size_t format_meta_jsonl(const struct telem_ctx *ctx, const struct app_cfg *cfg,
 			 const struct telem_sample *s, char *buf, size_t cap);
-size_t format_status_jsonl(bool online, const struct telem_ctx *ctx, char *buf, size_t cap);
 size_t format_ack_jsonl(const char *id, const char *cmd, uint64_t epoch_s,
 			const char *status, int rc, const char *msg,
 			const char *extra_json, char *buf, size_t cap);
+size_t format_time_req_jsonl(uint32_t id, int64_t t1_ms, const char *reason,
+			     char *buf, size_t cap);
 
-/* sntp.c */
-struct sntp_client {
-	int fd;
-	uint32_t server_ip_be;
-	uint16_t port;
-	uint32_t orig_sec;
-	uint32_t orig_frac;
-	uint64_t tx_mono_ms;
-	uint64_t next_tx_ms;
-	bool enabled;
-	bool waiting;
-	bool allow_setclock;
-	struct clk_telem clk;
-};
-
-void sntp_init(struct sntp_client *c, const char *server_ip, uint16_t port,
-	       bool enabled, bool allow_setclock);
-void sntp_close(struct sntp_client *c);
-void sntp_trigger_now(struct sntp_client *c, uint64_t now_ms);
-void sntp_tick(struct sntp_client *c, uint64_t now_ms);
-void sntp_on_readable(struct sntp_client *c, uint64_t now_ms);
-bool clk_apply_external_epoch(struct sntp_client *c, int64_t target_ms,
+/* udp.c */
+bool udp_peer_init(struct udp_peer *u, const struct app_cfg *cfg);
+void udp_peer_close(struct udp_peer *u);
+bool udp_send_jsonl(struct udp_peer *u, const char *buf, size_t len);
+void udp_time_trigger(struct udp_peer *u, uint64_t now_ms, const char *reason);
+void udp_time_tick(struct udp_peer *u, uint64_t now_ms);
+bool udp_apply_time_rsp(struct udp_peer *u, uint32_t id, int64_t t1_ms,
+			int64_t t2_ms, int64_t t3_ms, uint8_t stratum, uint64_t now_ms);
+bool udp_apply_external_epoch(struct udp_peer *u, int64_t target_ms,
 			      uint8_t stratum, const char *src, uint64_t now_ms,
 			      int32_t *out_off_ms);
 
-/* mqtt.c */
-#define MQTT_RX_BUF_CAP 4096
-#define MQTT_TX_BUF_CAP 8192
-
-typedef void (*mqtt_msg_cb)(void *user, const char *topic,
-			    const uint8_t *payload, size_t plen, bool retained);
-
-struct mqtt_client {
-	int fd;
-	int state; /* 0=down, 1=connecting, 2=wait_connack, 3=ready */
-	uint64_t state_ms;
-	uint64_t next_retry_ms;
-	uint32_t backoff_ms;
-	uint64_t last_tx_ms;
-	uint64_t last_rx_ms;
-	bool ping_pending;
-	uint16_t next_pkt_id;
-	uint8_t rx[MQTT_RX_BUF_CAP];
-	size_t rx_len;
-	uint8_t tx[MQTT_TX_BUF_CAP];
-	size_t tx_len;
-	size_t tx_off;
-	const struct app_cfg *cfg;
-	char will_topic[TELEM_TOPIC_MAX];
-	char will_msg[128];
-	mqtt_msg_cb on_msg;
-	void *cb_user;
-	bool just_connected;
-	struct mqtt_stats stats;
-};
-
-void mqtt_init(struct mqtt_client *m, const struct app_cfg *cfg,
-	       const char *will_topic, const char *will_msg,
-	       mqtt_msg_cb on_msg, void *cb_user);
-void mqtt_close(struct mqtt_client *m, uint64_t now_ms);
-bool mqtt_is_ready(const struct mqtt_client *m);
-void mqtt_tick(struct mqtt_client *m, uint64_t now_ms);
-void mqtt_on_io(struct mqtt_client *m, short revents, uint64_t now_ms);
-short mqtt_poll_events(const struct mqtt_client *m);
-bool mqtt_publish(struct mqtt_client *m, const char *topic,
-		  const void *payload, size_t plen, uint8_t qos, bool retain);
-bool mqtt_subscribe(struct mqtt_client *m, const char *topic, uint8_t qos);
-
 /* cmd.c */
-struct cmd_runtime {
-	struct app_cfg *cfg;
-	struct telem_ctx *ctx;
-	struct mqtt_client *mq;
-	struct sntp_client *sntp;
-	bool request_pub_now;
-	bool request_meta_now;
-	int pub_slot_run;
-	int pub_slot_com;
-	int pub_slot_nxt;
-	uint64_t reboot_at_ms;
-};
-
-void cmd_handle_mqtt(struct cmd_runtime *rt, const char *topic,
-		     const uint8_t *payload, size_t plen, bool retained,
-		     uint64_t now_ms);
+void cmd_handle_datagram(struct cmd_runtime *rt, const char *body, uint64_t now_ms);
 
 #endif

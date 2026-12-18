@@ -15,27 +15,30 @@ static uint64_t wall_epoch_s(void)
 {
 	struct timespec ts;
 
-	if (clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec > 0)
-		return (uint64_t)ts.tv_sec;
-	return 0;
+	return (clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec > 0) ? (uint64_t)ts.tv_sec : 0;
 }
 
 static const char *json_find_val(const char *json, const char *key)
 {
 	char pat[48];
-	const char *p;
+	size_t plen;
+	const char *p = json;
 
-	snprintf(pat, sizeof(pat), "\"%s\"", key);
-	p = strstr(json, pat);
-	if (!p)
-		return NULL;
-	p = strchr(p + strlen(pat), ':');
-	if (!p)
-		return NULL;
-	p++;
-	while (*p == ' ' || *p == '\t')
-		p++;
-	return p;
+	plen = (size_t)snprintf(pat, sizeof(pat), "\"%s\"", key);
+	while ((p = strstr(p, pat)) != NULL) {
+		const char *q = p + plen;
+
+		while (*q == ' ' || *q == '\t')
+			q++;
+		if (*q == ':') {
+			q++;
+			while (*q == ' ' || *q == '\t')
+				q++;
+			return q;
+		}
+		p += plen;
+	}
+	return NULL;
 }
 
 static bool json_get_str(const char *json, const char *key, char *out, size_t cap)
@@ -58,21 +61,10 @@ static bool json_get_str(const char *json, const char *key, char *out, size_t ca
 
 static bool json_get_ll(const char *json, const char *key, long long *out)
 {
-	char pat[48];
-	const char *p;
+	const char *p = json_find_val(json, key);
 	char *end = NULL;
 
-	snprintf(pat, sizeof(pat), "\"%s\"", key);
-	p = strstr(json, pat);
-	if (!p)
-		return false;
-	p = strchr(p + strlen(pat), ':');
-	if (!p)
-		return false;
-	p++;
-	while (*p == ' ' || *p == '\t')
-		p++;
-	if (*p != '-' && !isdigit((unsigned char)*p))
+	if (!p || (*p != '-' && !isdigit((unsigned char)*p)))
 		return false;
 	*out = strtoll(p, &end, 10);
 	return end != p;
@@ -80,19 +72,10 @@ static bool json_get_ll(const char *json, const char *key, long long *out)
 
 static bool json_get_bool(const char *json, const char *key, bool *out)
 {
-	char pat[48];
-	const char *p;
+	const char *p = json_find_val(json, key);
 
-	snprintf(pat, sizeof(pat), "\"%s\"", key);
-	p = strstr(json, pat);
 	if (!p)
 		return false;
-	p = strchr(p + strlen(pat), ':');
-	if (!p)
-		return false;
-	p++;
-	while (*p == ' ' || *p == '\t')
-		p++;
 	if (strncmp(p, "true", 4) == 0 || *p == '1') {
 		*out = true;
 		return true;
@@ -107,18 +90,15 @@ static bool json_get_bool(const char *json, const char *key, bool *out)
 static void send_ack(struct cmd_runtime *rt, const char *id, const char *cmd,
 		     const char *status, int rc, const char *msg, const char *extra_json)
 {
-	char topic[TELEM_TOPIC_MAX];
 	char buf[TELEM_ACK_MAX];
-	size_t n;
+	size_t n = format_ack_jsonl(id, cmd, wall_epoch_s(), status, rc, msg, extra_json, buf, sizeof(buf));
 
-	snprintf(topic, sizeof(topic), "%s/ack", rt->cfg->prefix);
-	n = format_ack_jsonl(id, cmd, wall_epoch_s(), status, rc, msg, extra_json, buf, sizeof(buf));
 	if (n > 0)
-		(void)mqtt_publish(rt->mq, topic, buf, n, 1, false);
+		(void)udp_send_jsonl(rt->peer, buf, n);
 	if (rc == 0)
-		rt->mq->stats.cmd_ok++;
+		rt->peer->stats.cmd_ok++;
 	else
-		rt->mq->stats.cmd_err++;
+		rt->peer->stats.cmd_err++;
 }
 
 static int run_argv_bounded(char *const argv[])
@@ -163,21 +143,19 @@ static void scrub_mac_inplace(char *s)
 
 static void handle_diag_logs(struct cmd_runtime *rt, const char *id, const char *cmd)
 {
-	char raw[1200], esc[1600], *src;
+	char raw[1100], esc[1250], *src;
 	size_t len, pos = 0, i;
-	int n;
+	int n = read_file_buf(rt->cfg->root, "/var/log/services.log", raw, sizeof(raw));
 
-	n = read_file_buf(rt->cfg->root, "/var/log/services.log", raw, sizeof(raw));
 	if (n <= 0) {
 		send_ack(rt, id, cmd, "ok", 0, "empty", "{\"log\":\"\"}");
 		return;
 	}
 	len = (size_t)n;
-	src = (len > 900) ? (raw + len - 900) : raw;
+	src = (len > 820) ? (raw + len - 820) : raw;
 	scrub_mac_inplace(src);
-	esc[pos++] = '{';
-	memcpy(esc + pos, "\"log\":\"", 7);
-	pos += 7;
+	memcpy(esc, "{\"log\":\"", 8);
+	pos = 8;
 	for (i = 0; src[i] && pos + 8 < sizeof(esc); i++) {
 		unsigned char c = (unsigned char)src[i];
 
@@ -197,42 +175,23 @@ static void handle_diag_logs(struct cmd_runtime *rt, const char *id, const char 
 	send_ack(rt, id, cmd, "ok", 0, "services.log tail", esc);
 }
 
-static long long clamp_ll(long long v, long long lo, long long hi, long long defv)
+static void handle_set_time(struct cmd_runtime *rt, const char *id, const char *body, uint64_t now_ms)
 {
-	return (v < lo || v > hi) ? defv : v;
-}
-
-static bool time_topic_allowed(const struct cmd_runtime *rt, bool retained)
-{
-	if (retained)
-		return false;
-	return rt->cfg->time_mode == TIME_MODE_BOTH || rt->cfg->time_mode == TIME_MODE_MQTT;
-}
-
-static void handle_time_payload(struct cmd_runtime *rt, const char *body,
-				bool retained, bool from_cmd, const char *id, uint64_t now_ms)
-{
-	long long ep = 0, ms = 0, st = 8;
+	long long ep = 0, ms = 0, st = 6;
 	int32_t off_ms = 0;
 	char extra[96];
 
-	if (!from_cmd && !time_topic_allowed(rt, retained))
-		return;
-	if (!json_get_ll(body, "epoch", &ep) && isdigit((unsigned char)body[0]))
-		ep = strtoll(body, NULL, 10);
+	(void)json_get_ll(body, "epoch", &ep);
 	(void)json_get_ll(body, "ms", &ms);
 	(void)json_get_ll(body, "stratum", &st);
-	ms = clamp_ll(ms, 0, 999, 0);
-	st = clamp_ll(st, 1, 15, 8);
-	if (!clk_apply_external_epoch(rt->sntp, ep * 1000LL + ms, (uint8_t)st, "mqtt", now_ms, &off_ms)) {
-		if (from_cmd)
-			send_ack(rt, id, "set_time", "error", 22, "invalid epoch", NULL);
+	if (ms < 0 || ms > 999)
+		ms = 0;
+	if (!udp_apply_external_epoch(rt->peer, ep * 1000LL + ms, (uint8_t)st, "udp-push", now_ms, &off_ms)) {
+		send_ack(rt, id, "set_time", "error", 22, "invalid epoch", NULL);
 		return;
 	}
-	if (from_cmd) {
-		snprintf(extra, sizeof(extra), "{\"off_ms\":%d,\"epoch\":%lld}", (int)off_ms, ep);
-		send_ack(rt, id, "set_time", "ok", 0, "clock synced via mqtt", extra);
-	}
+	snprintf(extra, sizeof(extra), "{\"off_ms\":%d,\"epoch\":%lld}", (int)off_ms, ep);
+	send_ack(rt, id, "set_time", "ok", 0, "clock synced via udp", extra);
 }
 
 static void handle_oamd_cmd(struct cmd_runtime *rt, const char *id, const char *cmd, const char *body)
@@ -262,16 +221,6 @@ static void handle_oamd_cmd(struct cmd_runtime *rt, const char *id, const char *
 		 rc == 0 ? "oamd updated" : "oamd restart failed", NULL);
 }
 
-static void handle_slot_refresh(struct cmd_runtime *rt, const char *id, const char *cmd)
-{
-	char *argv_slot[] = { "/bin/sh", "/etc/scripts/slot-state.sh", NULL };
-	int rc = rt->cfg->dry_run_cmd ? 0 : run_argv_bounded(argv_slot);
-
-	refresh_slot_meta(rt->ctx);
-	rt->request_meta_now = true;
-	send_ack(rt, id, cmd, rc == 0 ? "ok" : "error", rc, "slot state refreshed", NULL);
-}
-
 static bool validate_commit_req(const struct cmd_runtime *rt, const char *body, int *slot_out)
 {
 	long long req = -1;
@@ -279,9 +228,7 @@ static bool validate_commit_req(const struct cmd_runtime *rt, const char *body, 
 
 	if (!json_get_bool(body, "confirm", &confirm) || !confirm)
 		return false;
-	if (!json_get_ll(body, "slot", &req))
-		return false;
-	if (req != 0 && req != 1)
+	if (!json_get_ll(body, "slot", &req) || (req != 0 && req != 1))
 		return false;
 	if (req != (long long)rt->ctx->cached_slot_run)
 		return false;
@@ -289,13 +236,21 @@ static bool validate_commit_req(const struct cmd_runtime *rt, const char *body, 
 	return true;
 }
 
-static void handle_slot_commit(struct cmd_runtime *rt, const char *id, const char *cmd, const char *body)
+static void handle_slot_cmd(struct cmd_runtime *rt, const char *id, const char *cmd, const char *body)
 {
 	char *argv_slot[] = { "/bin/sh", "/etc/scripts/slot-state.sh", NULL };
 	char slot_arg[4];
 	char *argv_com[] = { "/bin/nv", "commit", slot_arg, NULL };
 	int slot = -1, rc = 0;
 
+	if (strcmp(cmd, "slot_refresh") == 0) {
+		if (!rt->cfg->dry_run_cmd)
+			rc = run_argv_bounded(argv_slot);
+		refresh_slot_meta(rt->ctx);
+		rt->request_meta_now = true;
+		send_ack(rt, id, cmd, rc == 0 ? "ok" : "error", rc, "slot state refreshed", NULL);
+		return;
+	}
 	if (!validate_commit_req(rt, body, &slot)) {
 		send_ack(rt, id, cmd, "error", 22, "requires confirm:true and running slot", NULL);
 		return;
@@ -322,7 +277,8 @@ static void handle_interval_cmd(struct cmd_runtime *rt, const char *id, const ch
 		return;
 	}
 	rt->cfg->interval_ms = (uint32_t)ms;
-	rt->mq->stats.interval_ms = (uint32_t)ms;
+	rt->peer->stats.interval_ms = (uint32_t)ms;
+	rt->request_meta_now = true;
 	snprintf(extra, sizeof(extra), "{\"interval_ms\":%u}", rt->cfg->interval_ms);
 	send_ack(rt, id, "set_interval", "ok", 0, "interval updated", extra);
 }
@@ -347,7 +303,7 @@ static bool handle_stream_cmd(struct cmd_runtime *rt, const char *id,
 	}
 	if (strcmp(cmd, "pause") == 0 || strcmp(cmd, "resume") == 0) {
 		rt->cfg->paused = (strcmp(cmd, "pause") == 0);
-		rt->mq->stats.paused = rt->cfg->paused;
+		rt->peer->stats.paused = rt->cfg->paused;
 		send_ack(rt, id, cmd, "ok", 0, rt->cfg->paused ? "telemetry paused" : "telemetry resumed", NULL);
 		return true;
 	}
@@ -356,8 +312,8 @@ static bool handle_stream_cmd(struct cmd_runtime *rt, const char *id,
 		return true;
 	}
 	if (strcmp(cmd, "sync_time") == 0) {
-		sntp_trigger_now(rt->sntp, now_ms);
-		send_ack(rt, id, cmd, "ok", 0, "sntp poll triggered", NULL);
+		udp_time_trigger(rt->peer, now_ms, "cmd");
+		send_ack(rt, id, cmd, "ok", 0, "udp time sync requested", NULL);
 		return true;
 	}
 	return false;
@@ -380,57 +336,76 @@ static void handle_reset_cmd(struct cmd_runtime *rt, const char *id, const char 
 static bool handle_sys_cmd(struct cmd_runtime *rt, const char *id,
 			   const char *cmd, const char *body, uint64_t now_ms)
 {
-	if (strcmp(cmd, "set_time") == 0) {
-		handle_time_payload(rt, body, false, true, id, now_ms);
-	} else if (strcmp(cmd, "oamd_restart") == 0 || strcmp(cmd, "oamd_trace") == 0) {
+	if (strcmp(cmd, "set_time") == 0)
+		handle_set_time(rt, id, body, now_ms);
+	else if (strcmp(cmd, "oamd_restart") == 0 || strcmp(cmd, "oamd_trace") == 0)
 		handle_oamd_cmd(rt, id, cmd, body);
-	} else if (strcmp(cmd, "slot_refresh") == 0) {
-		handle_slot_refresh(rt, id, cmd);
-	} else if (strcmp(cmd, "commit_slot") == 0) {
-		handle_slot_commit(rt, id, cmd, body);
-	} else if (strcmp(cmd, "diag_logs") == 0) {
+	else if (strcmp(cmd, "slot_refresh") == 0 || strcmp(cmd, "commit_slot") == 0)
+		handle_slot_cmd(rt, id, cmd, body);
+	else if (strcmp(cmd, "diag_logs") == 0)
 		handle_diag_logs(rt, id, cmd);
-	} else if (strcmp(cmd, "re" "boot") == 0) {
+	else if (strcmp(cmd, "re" "boot") == 0)
 		handle_reset_cmd(rt, id, body, now_ms);
-	} else {
+	else
 		return false;
-	}
 	return true;
 }
 
-static void dispatch_cmd_json(struct cmd_runtime *rt, const char *body, uint64_t now_ms)
+static void handle_time_rsp(struct cmd_runtime *rt, const char *body, uint64_t now_ms)
 {
-	char id[32] = "";
-	char cmd[32] = "";
+	long long id = 0, t1 = 0, t2 = 0, t3 = 0, st = 4;
 
+	if (!json_get_ll(body, "id", &id) || !json_get_ll(body, "t1_ms", &t1) ||
+	    !json_get_ll(body, "t2_ms", &t2) || !json_get_ll(body, "t3_ms", &t3))
+		return;
+	(void)json_get_ll(body, "stratum", &st);
+	(void)udp_apply_time_rsp(rt->peer, (uint32_t)id, t1, t2, t3, (uint8_t)st, now_ms);
+}
+
+static bool token_ok(const struct app_cfg *cfg, const char *body)
+{
+	char tok[TELEM_STR_MED];
+
+	if (!cfg->token[0])
+		return true;
+	return json_get_str(body, "tok", tok, sizeof(tok)) && strcmp(tok, cfg->token) == 0;
+}
+
+static void handle_time_set_pkt(struct cmd_runtime *rt, const char *body, uint64_t now_ms)
+{
+	long long ep = 0, ms = 0, st = 6;
+
+	if (!token_ok(rt->cfg, body) || !json_get_ll(body, "epoch", &ep))
+		return;
+	(void)json_get_ll(body, "ms", &ms);
+	(void)json_get_ll(body, "stratum", &st);
+	if (ms < 0 || ms > 999)
+		ms = 0;
+	(void)udp_apply_external_epoch(rt->peer, ep * 1000LL + ms, (uint8_t)st, "udp-push", now_ms, NULL);
+}
+
+void cmd_handle_datagram(struct cmd_runtime *rt, const char *body, uint64_t now_ms)
+{
+	char ptype[24] = "", id[32] = "", cmd[32] = "";
+
+	(void)json_get_str(body, "t", ptype, sizeof(ptype));
+	if (strcmp(ptype, "time_rsp") == 0) {
+		handle_time_rsp(rt, body, now_ms);
+		return;
+	}
+	if (strcmp(ptype, "time_set") == 0) {
+		handle_time_set_pkt(rt, body, now_ms);
+		return;
+	}
+	if (!token_ok(rt->cfg, body)) {
+		rt->peer->stats.rx_bad++;
+		send_ack(rt, "", "auth", "error", 13, "invalid token", NULL);
+		return;
+	}
 	(void)json_get_str(body, "id", id, sizeof(id));
 	if (!json_get_str(body, "cmd", cmd, sizeof(cmd)))
 		copy_trimmed(cmd, sizeof(cmd), body);
-
-	if (handle_stream_cmd(rt, id, cmd, body, now_ms))
-		return;
-	if (handle_sys_cmd(rt, id, cmd, body, now_ms))
+	if (handle_stream_cmd(rt, id, cmd, body, now_ms) || handle_sys_cmd(rt, id, cmd, body, now_ms))
 		return;
 	send_ack(rt, id, cmd, "error", 95, "unsupported command", NULL);
-}
-
-void cmd_handle_mqtt(struct cmd_runtime *rt, const char *topic,
-		     const uint8_t *payload, size_t plen, bool retained,
-		     uint64_t now_ms)
-{
-	char body[512];
-	char cmd_topic[TELEM_TOPIC_MAX];
-	size_t n = plen < sizeof(body) - 1 ? plen : sizeof(body) - 1;
-
-	memcpy(body, payload, n);
-	body[n] = '\0';
-	snprintf(cmd_topic, sizeof(cmd_topic), "%s/cmd", rt->cfg->prefix);
-
-	if (strcmp(topic, cmd_topic) == 0) {
-		if (!retained)
-			dispatch_cmd_json(rt, body, now_ms);
-		return;
-	}
-	if (rt->cfg->time_topic[0] && strcmp(topic, rt->cfg->time_topic) == 0)
-		handle_time_payload(rt, body, retained, false, "", now_ms);
 }

@@ -1,19 +1,15 @@
-# RTL9602C sfp-telem configuration (copy to /etc/config/sfp-telem.ini and chmod 600)
-# Both "key: value" and "key = value" formats are accepted.
-[mqtt]
-broker: 192.168.0.2:1883
-user:
-pass:
-client_id: rtl9602c-sfp
-prefix: sfp/onu
-keepalive_s: 30
+# RTL9602C sfp-telem UDP+JSONL configuration (/etc/config/sfp-telem.ini)
+# Connects directly to luci-app-onu (onud) on the OpenWrt router over UDP.
+[udp]
+router: 192.168.0.2:4177
+local_port: 4178
+token:
 
 [telemetry]
 interval_ms: 2000
 on_demand: 0
 
 [time]
-# both | sntp | mqtt | off
-time_mode: both
-ntp_server: 192.168.0.2
-time_topic: sfp/onu/time
+# Syncs on boot, reboot, and every time_sync_s seconds (default 3600 = 1 hour)
+time_sync: 1
+time_sync_s: 3600

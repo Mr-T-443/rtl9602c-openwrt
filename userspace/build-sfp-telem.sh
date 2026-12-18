@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile sfp-telem (MQTT 3.1.1 JSONL telemetry + remote management + SNTP/MQTT clock sync)
-# for Lexra RLX5281 with size/cache optimization, toolchain probes, and mandatory ISA audit.
+# Cross-compile lean UDP+JSONL sfp-telem for Lexra RLX5281 with size/cache optimization & ISA audit.
 set -euo pipefail
 export PATH=/opt/oss/bin:$PATH
 
@@ -55,8 +54,7 @@ srcs=(
     "$SRC_DIR/collect_sys.c"
     "$SRC_DIR/collect_pon.c"
     "$SRC_DIR/json_fmt.c"
-    "$SRC_DIR/sntp.c"
-    "$SRC_DIR/mqtt.c"
+    "$SRC_DIR/udp.c"
     "$SRC_DIR/cmd.c"
 )
 

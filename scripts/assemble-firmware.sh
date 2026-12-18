@@ -4,7 +4,7 @@
 #
 # Profiles:
 #   PROFILE=openwrt-luci   (default) OpenWrt + LuCI + GPON/EPON
-#   PROFILE=headless-epon  Lean core + EPON + sfp-telem (MQTT 3.1.1 JSONL + remote cmds + SNTP/MQTT time, zero HTTP/HTML);
+#   PROFILE=headless-epon  Lean core + EPON + sfp-telem (UDP+JSONL telemetry + remote cmds + boot/hourly UDP time sync (zero HTTP/HTML/MQTT));
 #                          strips LuCI, uhttpd, rpcd, ucode, procd, ubus/uci/jshn, GPON-only
 #                          daemons/blobs, and idle respawn-off.sh inittab slots.
 #
@@ -247,7 +247,7 @@ else
 
     cat >> "$STAGE/etc/inittab" <<'INITTAB_EPON'
 
-# Native C11 MQTT 3.1.1 JSONL telemetry + remote cmds + SNTPv4/MQTT clock sync daemon
+# Native C11 UDP+JSONL telemetry + remote cmds + boot/hourly time sync daemon
 ::respawn:/etc/scripts/svc-sfp-telem.sh
 INITTAB_EPON
 

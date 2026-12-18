@@ -148,30 +148,28 @@ void collect_ddm_limits(struct telem_ctx *ctx, struct ddm_limits *lim)
 
 static void parse_mock_ddm(const char *root, struct opt_telem *out)
 {
-	char buf[256];
-	int t = 0, v = 0, b = 0, rx = 0, tx = 0, al = 0, wn = 0, sb = 0;
+	char buf[128];
+	const char *p;
 
 	if (read_file_buf(root, "/var/run/mock-ddm", buf, sizeof(buf)) <= 0)
 		return;
-	if (sscanf(buf, "%d %d %d %d %d %x %x %x",
-		   &t, &v, &b, &rx, &tx, &al, &wn, &sb) >= 5) {
-		out->ddm_ok = true;
-		out->temp_mc = t;
-		out->volt_uv = v;
-		out->bias_ua = b;
-		out->rx_uw10 = (uint32_t)rx;
-		out->tx_uw10 = (uint32_t)tx;
-		out->rx_valid = rx > 0;
-		out->tx_valid = tx > 0;
-		out->rx_mdbm = ddm_raw_to_mdbm(out->rx_uw10);
-		out->tx_mdbm = ddm_raw_to_mdbm(out->tx_uw10);
-		out->alarms = (uint32_t)al;
-		out->warnings = (uint32_t)wn;
-		out->status_byte = (uint8_t)sb;
-		out->rx_los = (sb & 0x02) != 0;
-		out->tx_fault = (sb & 0x04) != 0;
-		out->tx_disable = (sb & 0x80) != 0;
-	}
+	p = buf;
+	out->ddm_ok = true;
+	out->temp_mc = (int32_t)strtol(p, (char **)&p, 10);
+	out->volt_uv = (int32_t)parse_u64_fast(p, &p);
+	out->bias_ua = (int32_t)parse_u64_fast(p, &p);
+	out->rx_uw10 = (uint32_t)parse_u64_fast(p, &p);
+	out->tx_uw10 = (uint32_t)parse_u64_fast(p, &p);
+	out->alarms = (uint32_t)parse_hex_fast(p, &p);
+	out->warnings = (uint32_t)parse_hex_fast(p, &p);
+	out->status_byte = (uint8_t)parse_hex_fast(p, &p);
+	out->rx_valid = out->rx_uw10 > 0;
+	out->tx_valid = out->tx_uw10 > 0;
+	out->rx_mdbm = ddm_raw_to_mdbm(out->rx_uw10);
+	out->tx_mdbm = ddm_raw_to_mdbm(out->tx_uw10);
+	out->rx_los = (out->status_byte & 0x02) != 0;
+	out->tx_fault = (out->status_byte & 0x04) != 0;
+	out->tx_disable = (out->status_byte & 0x80) != 0;
 }
 
 static void read_hw_ddm_basic(struct telem_ctx *ctx, struct opt_telem *out)
@@ -212,26 +210,30 @@ static void read_hw_ddm_power(struct telem_ctx *ctx, struct opt_telem *out)
 	}
 }
 
-static long read_sys_long(const char *root, const char *rel, long defv)
+static uint8_t read_soc_alarms(const char *root)
 {
-	char buf[64];
-	long v = defv;
+	char buf[16];
+	uint8_t bits = 0;
 
-	if (read_file_buf(root, rel, buf, sizeof(buf)) > 0)
-		(void)sscanf(buf, "%ld", &v);
-	return v;
+	if (read_file_buf(root, "/sys/class/hwmon/hwmon0/temp1_max_alarm", buf, sizeof(buf)) > 0 && buf[0] > '0')
+		bits |= 1U;
+	if (read_file_buf(root, "/sys/class/hwmon/hwmon0/temp1_crit_alarm", buf, sizeof(buf)) > 0 && buf[0] > '0')
+		bits |= 2U;
+	return bits;
 }
 
 void collect_optics(struct telem_ctx *ctx, struct opt_telem *out)
 {
+	char buf[32];
+
 	memset(out, 0, sizeof(*out));
-	out->soc_temp_mc = (int32_t)read_sys_long(ctx->root, "/sys/class/hwmon/hwmon0/temp1_input", 0);
-	out->soc_max_mc = (int32_t)read_sys_long(ctx->root, "/sys/class/hwmon/hwmon0/temp1_max", 95000);
-	out->soc_crit_mc = (int32_t)read_sys_long(ctx->root, "/sys/class/hwmon/hwmon0/temp1_crit", 110000);
-	if (read_sys_long(ctx->root, "/sys/class/hwmon/hwmon0/temp1_max_alarm", 0) > 0)
-		out->soc_alarm_bits |= 1U;
-	if (read_sys_long(ctx->root, "/sys/class/hwmon/hwmon0/temp1_crit_alarm", 0) > 0)
-		out->soc_alarm_bits |= 2U;
+	if (read_cached_fd(ctx, CFD_HWMON_TEMP, "/sys/class/hwmon/hwmon0/temp1_input", buf, sizeof(buf)) > 0)
+		out->soc_temp_mc = (int32_t)parse_u64_fast(buf, NULL);
+	if (!ctx->slow_loaded || (ctx->seq % 10ULL) == 0ULL)
+		ctx->cached_soc_al = read_soc_alarms(ctx->root);
+	out->soc_max_mc = ctx->cached_soc_max_mc;
+	out->soc_crit_mc = ctx->cached_soc_crit_mc;
+	out->soc_alarm_bits = ctx->cached_soc_al;
 
 	if (ctx->root && ctx->root[0]) {
 		parse_mock_ddm(ctx->root, out);
@@ -241,146 +243,189 @@ void collect_optics(struct telem_ctx *ctx, struct opt_telem *out)
 	}
 }
 
-static void parse_epon_flags_a(const char *ln, struct epon_telem *out)
+static void parse_epon_mac_llid0(const char *s, struct epon_telem *out)
 {
-	unsigned int u1 = 0;
+	const char *p = strstr(s, "reports_tx ");
 
-	if (sscanf(ln, "active %u", &u1) == 1)
-		out->active = u1 != 0;
-	else if (sscanf(ln, "switch_init %u", &u1) == 1)
-		out->switch_init = u1 != 0;
-	else if (sscanf(ln, "laser %u", &u1) == 1)
-		out->laser = u1 != 0;
-	else if (sscanf(ln, "laser_held_off %u", &u1) == 1)
-		out->laser_held_off = u1 != 0;
-	else if (sscanf(ln, "dying_gasp %u", &u1) == 1)
-		out->dying_gasp = u1 != 0;
-	else if (sscanf(ln, "data_hold %u", &u1) == 1)
-		out->data_hold = u1 != 0;
+	if (p)
+		out->reports_tx = parse_u64_fast(p + 11, NULL);
+	p = strstr(s, "gates_rx ");
+	if (p)
+		out->gates_rx = parse_u64_fast(p + 9, NULL);
+	p = strstr(s, "frames_rx ");
+	if (p)
+		out->frames_rx = parse_u64_fast(p + 10, NULL);
 }
 
-static void parse_epon_flags_b(const char *ln, struct epon_telem *out)
+static void parse_epon_mac_sync(const char *s, struct epon_telem *out)
 {
-	unsigned int u1 = 0;
+	const char *p = strstr(s, "drift ");
 
-	if (sscanf(ln, "signal %u", &u1) == 1)
-		out->signal = u1 != 0;
-	else if (sscanf(ln, "signal_detect %u", &u1) == 1)
-		out->signal_detect = u1 != 0;
-	else if (sscanf(ln, "rx_sync %u", &u1) == 1)
-		out->rx_sync = u1 != 0;
-	else if (sscanf(ln, "rx_state 0x%x", &u1) == 1)
-		out->rx_state = u1;
-	else if (sscanf(ln, "fec_us %u", &u1) == 1)
-		out->fec_us = u1 != 0;
-	else if (sscanf(ln, "fec_ds %u", &u1) == 1)
-		out->fec_ds = u1 != 0;
+	if (p)
+		out->mac_drift = (uint32_t)parse_hex_fast(p + 6, NULL);
+	p = strstr(s, "errors ");
+	if (p)
+		out->mac_errors = (uint32_t)parse_hex_fast(p + 7, NULL);
 }
 
-static void parse_epon_mac(const char *ln, struct epon_telem *out)
+static void parse_epon_mac_line(const char *ln, struct epon_telem *out)
 {
-	unsigned int u1 = 0, u2 = 0, u3 = 0;
-	unsigned long long ll1 = 0, ll2 = 0, ll3 = 0, ll4 = 0;
-	char mac_skip[32];
+	const char *p;
 
-	if (sscanf(ln, "llid 0 valid %u llid 0x%x mac %31s flows %u",
-		   &u1, &u2, mac_skip, &u3) == 4) {
-		out->llid_valid = u1 != 0;
-		out->llid = u2;
-		out->llid_flows = u3;
-	} else if (sscanf(ln, "mac_llid0 reports_tx %llu gates_rx %llu frames_rx %llu",
-			  &ll1, &ll2, &ll3) == 3) {
-		out->reports_tx = ll1;
-		out->gates_rx = ll2;
-		out->frames_rx = ll3;
-	} else if (sscanf(ln, "mac_fec 0x%*x %llu 0x%*x %llu", &ll1, &ll2) == 2) {
-		out->fec_corr = ll1;
-		out->fec_uncorr = ll2;
-	} else if (sscanf(ln, "mac_discovery_gates_rx %llu", &ll1) == 1) {
-		out->disc_gates = ll1;
-	} else if (sscanf(ln, "mac_register_req_tx %llu", &ll1) == 1) {
-		out->reg_req_tx = ll1;
-	} else if (sscanf(ln, "mac_register_ack_tx %llu", &ll1) == 1) {
-		out->reg_ack_tx = ll1;
-	} else if (sscanf(ln, "mac_filter other_llid %llu 0x%*x %llu 0x%*x %llu crc8_errors %llu",
-			  &ll1, &ll2, &ll3, &ll4) == 4) {
-		out->other_llid = ll1;
-		out->crc8_err = ll4;
-	} else if (sscanf(ln, "mac_llid0_frames_tx_by_queue %llu", &ll1) == 1) {
-		out->frames_tx_q0 = ll1;
-	} else if (sscanf(ln, "mac_sync_time 0x%*x laser_time 0x%*x drift 0x%x errors 0x%x",
-			  &u1, &u2) == 2) {
-		out->mac_drift = u1;
-		out->mac_errors = u2;
+	if (memcmp(ln, "mac_llid0 ", 10) == 0)
+		parse_epon_mac_llid0(ln + 10, out);
+	else if (memcmp(ln, "mac_llid0_frames_tx_by_queue ", 29) == 0)
+		out->frames_tx_q0 = parse_u64_fast(ln + 29, NULL);
+	else if (memcmp(ln, "mac_fec ", 8) == 0) {
+		p = ln + 8;
+		(void)parse_hex_fast(p, &p);
+		out->fec_corr = parse_u64_fast(p, &p);
+		(void)parse_hex_fast(p, &p);
+		out->fec_uncorr = parse_u64_fast(p, NULL);
+	} else if (memcmp(ln, "mac_discovery_gates_rx ", 23) == 0)
+		out->disc_gates = parse_u64_fast(ln + 23, NULL);
+	else if (memcmp(ln, "mac_register_req_tx ", 20) == 0)
+		out->reg_req_tx = parse_u64_fast(ln + 20, NULL);
+	else if (memcmp(ln, "mac_register_ack_tx ", 20) == 0)
+		out->reg_ack_tx = parse_u64_fast(ln + 20, NULL);
+	else if (memcmp(ln, "mac_filter other_llid ", 22) == 0) {
+		out->other_llid = parse_u64_fast(ln + 22, &p);
+		p = strstr(p, "crc8_errors ");
+		if (p)
+			out->crc8_err = parse_u64_fast(p + 12, NULL);
+	} else if (memcmp(ln, "mac_sync_time ", 14) == 0)
+		parse_epon_mac_sync(ln + 14, out);
+}
+
+static void parse_epon_llid_or_l(const char *ln, struct epon_telem *out)
+{
+	const char *p;
+
+	if (memcmp(ln, "llid 0 valid ", 13) == 0) {
+		out->llid_valid = parse_u64_fast(ln + 13, &p) != 0;
+		p = strstr(p, "llid ");
+		if (p)
+			out->llid = (uint32_t)parse_hex_fast(p + 5, &p);
+		p = strstr(p, "flows ");
+		if (p)
+			out->llid_flows = (uint32_t)parse_u64_fast(p + 6, NULL);
+	} else if (memcmp(ln, "laser ", 6) == 0) {
+		out->laser = ln[6] == '1';
+	} else if (memcmp(ln, "laser_held_off ", 15) == 0) {
+		out->laser_held_off = ln[15] == '1';
+	} else if (memcmp(ln, "los ", 4) == 0) {
+		out->los_cnt = (uint32_t)parse_u64_fast(ln + 4, NULL);
 	}
 }
 
-static void parse_epon_cnt_a(const char *ln, struct epon_telem *out)
+static void parse_epon_r_line(const char *ln, struct epon_telem *out)
 {
-	unsigned int u1 = 0;
-
-	if (sscanf(ln, "los %u", &u1) == 1)
-		out->los_cnt = u1;
-	else if (sscanf(ln, "cdr_resets %u", &u1) == 1)
-		out->cdr_resets = u1;
-	else if (sscanf(ln, "registrations %u", &u1) == 1)
-		out->registrations = u1;
-	else if (sscanf(ln, "registrations_failed %u", &u1) == 1)
-		out->reg_failed = u1;
-	else if (sscanf(ln, "deregistered %u", &u1) == 1)
-		out->deregistered = u1;
-	else if (sscanf(ln, "refused %u", &u1) == 1)
-		out->refused = u1;
+	if (memcmp(ln, "rx_sync ", 8) == 0)
+		out->rx_sync = ln[8] == '1';
+	else if (memcmp(ln, "rx_state ", 9) == 0)
+		out->rx_state = (uint32_t)parse_hex_fast(ln + 9, NULL);
+	else if (memcmp(ln, "registrations ", 14) == 0)
+		out->registrations = (uint32_t)parse_u64_fast(ln + 14, NULL);
+	else if (memcmp(ln, "registrations_failed ", 21) == 0)
+		out->reg_failed = (uint32_t)parse_u64_fast(ln + 21, NULL);
+	else if (memcmp(ln, "refused ", 8) == 0)
+		out->refused = (uint32_t)parse_u64_fast(ln + 8, NULL);
 }
 
-static void parse_epon_cnt_b(const char *ln, struct epon_telem *out)
+static void parse_epon_other(const char *ln, struct epon_telem *out)
 {
-	unsigned int u1 = 0;
-
-	if (sscanf(ln, "oam_rx %u", &u1) == 1)
-		out->oam_rx = u1;
-	else if (sscanf(ln, "oam_tx %u", &u1) == 1)
-		out->oam_tx = u1;
-	else if (sscanf(ln, "oam_rx_dropped %u", &u1) == 1)
-		out->oam_rx_drop = u1;
-	else if (sscanf(ln, "oam_tx_dropped %u", &u1) == 1)
-		out->oam_tx_drop = u1;
-	else if (sscanf(ln, "events_dropped %u", &u1) == 1)
-		out->events_dropped = u1;
-	else if (sscanf(ln, "queue_drains_failed %u", &u1) == 1)
-		out->q_drains_failed = u1;
+	if (memcmp(ln, "active ", 7) == 0)
+		out->active = ln[7] == '1';
+	else if (memcmp(ln, "switch_init ", 12) == 0)
+		out->switch_init = ln[12] == '1';
+	else if (memcmp(ln, "signal ", 7) == 0)
+		out->signal = ln[7] == '1';
+	else if (memcmp(ln, "signal_detect ", 14) == 0)
+		out->signal_detect = ln[14] == '1';
+	else if (memcmp(ln, "dying_gasp ", 11) == 0)
+		out->dying_gasp = ln[11] == '1';
+	else if (memcmp(ln, "data_hold ", 10) == 0)
+		out->data_hold = ln[10] == '1';
+	else if (memcmp(ln, "deregistered ", 13) == 0)
+		out->deregistered = (uint32_t)parse_u64_fast(ln + 13, NULL);
+	else if (memcmp(ln, "fec_us ", 7) == 0)
+		out->fec_us = ln[7] == '1';
+	else if (memcmp(ln, "fec_ds ", 7) == 0)
+		out->fec_ds = ln[7] == '1';
 }
 
-static void parse_oamd_str(const char *ln, struct epon_telem *out)
+static void parse_epon_oam_misc(const char *ln, struct epon_telem *out)
 {
-	if (strncmp(ln, "state ", 6) == 0)
-		copy_trimmed(out->oam_state, sizeof(out->oam_state), ln + 6);
-	else if (strncmp(ln, "olt_oui ", 8) == 0)
-		copy_trimmed(out->olt_oui, sizeof(out->olt_oui), ln + 8);
-	else if (strncmp(ln, "ctc_version ", 12) == 0)
+	if (memcmp(ln, "oam_rx ", 7) == 0)
+		out->oam_rx = (uint32_t)parse_u64_fast(ln + 7, NULL);
+	else if (memcmp(ln, "oam_tx ", 7) == 0)
+		out->oam_tx = (uint32_t)parse_u64_fast(ln + 7, NULL);
+	else if (memcmp(ln, "oam_rx_dropped ", 15) == 0)
+		out->oam_rx_drop = (uint32_t)parse_u64_fast(ln + 15, NULL);
+	else if (memcmp(ln, "oam_tx_dropped ", 15) == 0)
+		out->oam_tx_drop = (uint32_t)parse_u64_fast(ln + 15, NULL);
+	else if (memcmp(ln, "cdr_resets ", 11) == 0)
+		out->cdr_resets = (uint32_t)parse_u64_fast(ln + 11, NULL);
+	else if (memcmp(ln, "events_dropped ", 15) == 0)
+		out->events_dropped = (uint32_t)parse_u64_fast(ln + 15, NULL);
+	else if (memcmp(ln, "queue_drains_failed ", 20) == 0)
+		out->q_drains_failed = (uint32_t)parse_u64_fast(ln + 20, NULL);
+}
+
+static void dispatch_epon_line(const char *ln, struct epon_telem *out)
+{
+	switch (ln[0]) {
+	case 'm':
+		parse_epon_mac_line(ln, out);
+		break;
+	case 'l':
+		parse_epon_llid_or_l(ln, out);
+		break;
+	case 'r':
+		parse_epon_r_line(ln, out);
+		break;
+	case 'o':
+	case 'c':
+	case 'e':
+	case 'q':
+		parse_epon_oam_misc(ln, out);
+		break;
+	default:
+		parse_epon_other(ln, out);
+		break;
+	}
+}
+
+static void parse_oamd_ctc(const char *ln, struct epon_telem *out)
+{
+	if (memcmp(ln, "ctc_version ", 12) == 0)
 		copy_trimmed(out->ctc_ver, sizeof(out->ctc_ver), ln + 12);
-	else if (strncmp(ln, "auth ", 5) == 0)
-		copy_trimmed(out->auth, sizeof(out->auth), ln + 5);
-	else if (strncmp(ln, "olt_vlan_mode ", 14) == 0)
-		copy_trimmed(out->vlan_mode, sizeof(out->vlan_mode), ln + 14);
+	else if (memcmp(ln, "ctc_get ", 8) == 0)
+		out->ctc_get = (uint32_t)parse_u64_fast(ln + 8, NULL);
+	else if (memcmp(ln, "ctc_set ", 8) == 0)
+		out->ctc_set = (uint32_t)parse_u64_fast(ln + 8, NULL);
+	else if (memcmp(ln, "ctc_get_unknown ", 16) == 0)
+		out->ctc_get_unk = (uint32_t)parse_u64_fast(ln + 16, NULL);
+	else if (memcmp(ln, "ctc_set_unknown ", 16) == 0)
+		out->ctc_set_unk = (uint32_t)parse_u64_fast(ln + 16, NULL);
 }
 
-static void parse_oamd_cnt(const char *ln, struct epon_telem *out)
+static void parse_oamd_line(const char *ln, struct epon_telem *out)
 {
-	unsigned int u1 = 0;
-
-	if (sscanf(ln, "oam_complete %u", &u1) == 1)
-		out->oam_complete = u1 != 0;
-	else if (sscanf(ln, "ctc_get %u", &u1) == 1)
-		out->ctc_get = u1;
-	else if (sscanf(ln, "ctc_set %u", &u1) == 1)
-		out->ctc_set = u1;
-	else if (sscanf(ln, "ctc_get_unknown %u", &u1) == 1)
-		out->ctc_get_unk = u1;
-	else if (sscanf(ln, "ctc_set_unknown %u", &u1) == 1)
-		out->ctc_set_unk = u1;
-	else if (sscanf(ln, "oam_unanswered %u", &u1) == 1)
-		out->oam_unanswered = u1;
+	if (ln[0] == 'c')
+		parse_oamd_ctc(ln, out);
+	else if (memcmp(ln, "oam_complete ", 13) == 0)
+		out->oam_complete = ln[13] == '1';
+	else if (memcmp(ln, "olt_oui ", 8) == 0)
+		copy_trimmed(out->olt_oui, sizeof(out->olt_oui), ln + 8);
+	else if (memcmp(ln, "olt_vlan_mode ", 14) == 0)
+		copy_trimmed(out->vlan_mode, sizeof(out->vlan_mode), ln + 14);
+	else if (memcmp(ln, "oam_unanswered ", 15) == 0)
+		out->oam_unanswered = (uint32_t)parse_u64_fast(ln + 15, NULL);
+	else if (memcmp(ln, "state ", 6) == 0)
+		copy_trimmed(out->oam_state, sizeof(out->oam_state), ln + 6);
+	else if (memcmp(ln, "auth ", 5) == 0)
+		copy_trimmed(out->auth, sizeof(out->auth), ln + 5);
 }
 
 void collect_epon(struct telem_ctx *ctx, struct epon_telem *out)
@@ -395,34 +440,25 @@ void collect_epon(struct telem_ctx *ctx, struct epon_telem *out)
 	copy_trimmed(out->auth, sizeof(out->auth), "none");
 	copy_trimmed(out->vlan_mode, sizeof(out->vlan_mode), "transparent");
 
-	if (read_file_buf(ctx->root, "/proc/odi_epon/status", buf, sizeof(buf)) > 0) {
+	if (read_cached_fd(ctx, CFD_EPON_STATUS, "/proc/odi_epon/status", buf, sizeof(buf)) > 0) {
 		out->present = true;
-		p = buf;
-		while (*p) {
+		for (p = buf; *p; p = nl + 1) {
 			nl = strchr(p, '\n');
 			if (nl)
 				*nl = '\0';
-			parse_epon_flags_a(p, out);
-			parse_epon_flags_b(p, out);
-			parse_epon_mac(p, out);
-			parse_epon_cnt_a(p, out);
-			parse_epon_cnt_b(p, out);
+			dispatch_epon_line(p, out);
 			if (!nl)
 				break;
-			p = nl + 1;
 		}
 	}
 	if (read_file_buf(ctx->root, "/var/run/oamd.status", buf, sizeof(buf)) > 0) {
-		p = buf;
-		while (*p) {
+		for (p = buf; *p; p = nl + 1) {
 			nl = strchr(p, '\n');
 			if (nl)
 				*nl = '\0';
-			parse_oamd_str(p, out);
-			parse_oamd_cnt(p, out);
+			parse_oamd_line(p, out);
 			if (!nl)
 				break;
-			p = nl + 1;
 		}
 	}
 }
@@ -433,24 +469,16 @@ static void read_port_pkts_hw(struct telem_ctx *ctx, uint32_t port, struct port_
 
 	if (sw_mib_read(ctx, port, MIB_IF_IN_UCAST, &v) == 0)
 		m->rx_pkts += v;
-	if (sw_mib_read(ctx, port, MIB_IF_IN_MCAST, &v) == 0) {
-		m->rx_mcast = v;
+	if (sw_mib_read(ctx, port, MIB_IF_IN_MCAST, &v) == 0)
 		m->rx_pkts += v;
-	}
-	if (sw_mib_read(ctx, port, MIB_IF_IN_BCAST, &v) == 0) {
-		m->rx_bcast = v;
+	if (sw_mib_read(ctx, port, MIB_IF_IN_BCAST, &v) == 0)
 		m->rx_pkts += v;
-	}
 	if (sw_mib_read(ctx, port, MIB_IF_OUT_UCAST, &v) == 0)
 		m->tx_pkts += v;
-	if (sw_mib_read(ctx, port, MIB_IF_OUT_MCAST, &v) == 0) {
-		m->tx_mcast = v;
+	if (sw_mib_read(ctx, port, MIB_IF_OUT_MCAST, &v) == 0)
 		m->tx_pkts += v;
-	}
-	if (sw_mib_read(ctx, port, MIB_IF_OUT_BCAST, &v) == 0) {
-		m->tx_bcast = v;
+	if (sw_mib_read(ctx, port, MIB_IF_OUT_BCAST, &v) == 0)
 		m->tx_pkts += v;
-	}
 }
 
 static void read_port_errs_hw(struct telem_ctx *ctx, uint32_t port, struct port_mib *m)
@@ -489,100 +517,84 @@ static void read_port_mib_hw(struct telem_ctx *ctx, uint32_t port, struct port_m
 
 static void parse_proc_mib_line(const char *p, struct port_mib *m)
 {
-	unsigned long long v = 0;
-
-	if (sscanf(p, "ctr ifInOctets %llu", &v) == 1)
-		m->rx_bytes = v;
-	else if (sscanf(p, "ctr etherStatsTxOctets %llu", &v) == 1)
-		m->tx_bytes = v;
-	else if (sscanf(p, "ctr etherStatsDropEvents %llu", &v) == 1)
-		m->drop_events = v;
-	else if (sscanf(p, "ctr etherStatsCRCAlignErrors %llu", &v) == 1)
-		m->crc_err = v;
-	else if (sscanf(p, "ctr ifInBroadcastPkts %llu", &v) == 1)
-		m->rx_bcast = v;
-	else if (sscanf(p, "ctr etherStatsTxBroadcastPkts %llu", &v) == 1)
-		m->tx_bcast = v;
-	else if (sscanf(p, "ctr etherStatsRxOversizePkts %llu", &v) == 1)
-		m->rx_oversize = v;
-	else if (sscanf(p, "ctr etherStatsTxOversizePkts %llu", &v) == 1)
-		m->tx_oversize = v;
+	if (memcmp(p, "ctr ", 4) != 0)
+		return;
+	p += 4;
+	if (memcmp(p, "ifInOctets ", 11) == 0)
+		m->rx_bytes = parse_u64_fast(p + 11, NULL);
+	else if (memcmp(p, "etherStatsTxOctets ", 19) == 0)
+		m->tx_bytes = parse_u64_fast(p + 19, NULL);
+	else if (memcmp(p, "etherStatsDropEvents ", 21) == 0)
+		m->drop_events = parse_u64_fast(p + 21, NULL);
+	else if (memcmp(p, "etherStatsCRCAlignErrors ", 25) == 0)
+		m->crc_err = parse_u64_fast(p + 25, NULL);
+	else if (memcmp(p, "etherStatsRxOversizePkts ", 25) == 0)
+		m->rx_oversize = parse_u64_fast(p + 25, NULL);
+	else if (memcmp(p, "etherStatsTxOversizePkts ", 25) == 0)
+		m->tx_oversize = parse_u64_fast(p + 25, NULL);
 }
 
 static void parse_proc_sw_mib(const char *root, struct port_mib *m)
 {
-	char buf[2048];
+	char buf[1536];
 	char *p, *nl;
 
 	if (read_file_buf(root, "/proc/odi_sw_mib", buf, sizeof(buf)) <= 0)
 		return;
 	m->ok = true;
-	p = buf;
-	while (*p) {
+	for (p = buf; *p; p = nl + 1) {
 		nl = strchr(p, '\n');
 		if (nl)
 			*nl = '\0';
 		parse_proc_mib_line(p, m);
 		if (!nl)
 			break;
-		p = nl + 1;
 	}
 }
 
 static uint32_t delta_kbps(uint64_t cur, uint64_t prev, uint64_t dt_ms)
 {
-	if (dt_ms == 0 || cur <= prev)
-		return 0;
-	return (uint32_t)(((cur - prev) * 8ULL) / dt_ms);
+	return (dt_ms == 0 || cur <= prev) ? 0 : (uint32_t)(((cur - prev) * 8ULL) / dt_ms);
 }
 
 static uint32_t delta_pps(uint64_t cur, uint64_t prev, uint64_t dt_ms)
 {
-	if (dt_ms == 0 || cur <= prev)
-		return 0;
-	return (uint32_t)(((cur - prev) * 1000ULL) / dt_ms);
+	return (dt_ms == 0 || cur <= prev) ? 0 : (uint32_t)(((cur - prev) * 1000ULL) / dt_ms);
 }
 
 static bool read_sys_bool(const char *root, const char *rel)
 {
 	char buf[16];
 
-	if (read_file_buf(root, rel, buf, sizeof(buf)) <= 0)
-		return false;
-	return buf[0] == '1' || buf[0] == 'Y' || buf[0] == 'y';
+	return read_file_buf(root, rel, buf, sizeof(buf)) > 0 &&
+	       (buf[0] == '1' || buf[0] == 'Y' || buf[0] == 'y');
 }
 
-static void read_serdes_state(const char *root, struct sw_telem *out)
+static void refresh_serdes_cache(struct telem_ctx *ctx)
 {
 	char buf[512];
 	char *p, *nl;
 
-	copy_trimmed(out->serdes_mode, sizeof(out->serdes_mode), "unknown");
-	copy_trimmed(out->serdes_phase, sizeof(out->serdes_phase), "unknown");
-	copy_trimmed(out->sfp_mirror, sizeof(out->sfp_mirror), "unknown");
-
-	out->host_link = read_sys_bool(root, "/sys/module/odi_switch/parameters/host_link");
-	out->host_pause = read_sys_bool(root, "/sys/module/odi_switch/parameters/host_pause");
-	out->host_autoneg = read_sys_bool(root, "/sys/module/odi_switch/parameters/host_autoneg");
-	out->host_forced = read_sys_bool(root, "/sys/module/odi_switch/parameters/host_forced");
-	if (read_file_buf(root, "/sys/module/odi_switch/parameters/sfp_mirror_state",
+	ctx->cached_host_link = read_sys_bool(ctx->root, "/sys/module/odi_switch/parameters/host_link");
+	ctx->cached_host_pause = read_sys_bool(ctx->root, "/sys/module/odi_switch/parameters/host_pause");
+	ctx->cached_host_autoneg = read_sys_bool(ctx->root, "/sys/module/odi_switch/parameters/host_autoneg");
+	ctx->cached_host_forced = read_sys_bool(ctx->root, "/sys/module/odi_switch/parameters/host_forced");
+	if (read_file_buf(ctx->root, "/sys/module/odi_switch/parameters/sfp_mirror_state",
 			  buf, sizeof(buf)) > 0)
-		copy_trimmed(out->sfp_mirror, sizeof(out->sfp_mirror), buf);
+		copy_trimmed(ctx->cached_sfp_mirror, sizeof(ctx->cached_sfp_mirror), buf);
 
-	if (read_file_buf(root, "/var/run/host-serdes", buf, sizeof(buf)) <= 0)
+	if (read_file_buf(ctx->root, "/var/run/host-serdes", buf, sizeof(buf)) <= 0)
 		return;
-	p = buf;
-	while (*p) {
+	for (p = buf; *p; p = nl + 1) {
 		nl = strchr(p, '\n');
 		if (nl)
 			*nl = '\0';
-		if (strncmp(p, "running=", 8) == 0)
-			copy_trimmed(out->serdes_mode, sizeof(out->serdes_mode), p + 8);
-		else if (strncmp(p, "phase=", 6) == 0)
-			copy_trimmed(out->serdes_phase, sizeof(out->serdes_phase), p + 6);
+		if (memcmp(p, "running=", 8) == 0)
+			copy_trimmed(ctx->cached_serdes_mode, sizeof(ctx->cached_serdes_mode), p + 8);
+		else if (memcmp(p, "phase=", 6) == 0)
+			copy_trimmed(ctx->cached_serdes_phase, sizeof(ctx->cached_serdes_phase), p + 6);
 		if (!nl)
 			break;
-		p = nl + 1;
 	}
 }
 
@@ -591,8 +603,19 @@ void collect_switch(struct telem_ctx *ctx, uint64_t now_ms, struct sw_telem *out
 	uint64_t dt_ms = 0;
 
 	memset(out, 0, sizeof(*out));
-	read_serdes_state(ctx->root, out);
-	collect_nic_mgmt(ctx->root, &out->nic);
+	if (!ctx->slow_loaded || (ctx->seq % 10ULL) == 0ULL)
+		refresh_serdes_cache(ctx);
+	ctx->slow_loaded = true;
+
+	out->host_link = ctx->cached_host_link;
+	out->host_pause = ctx->cached_host_pause;
+	out->host_autoneg = ctx->cached_host_autoneg;
+	out->host_forced = ctx->cached_host_forced;
+	copy_trimmed(out->serdes_mode, sizeof(out->serdes_mode), ctx->cached_serdes_mode);
+	copy_trimmed(out->serdes_phase, sizeof(out->serdes_phase), ctx->cached_serdes_phase);
+	copy_trimmed(out->sfp_mirror, sizeof(out->sfp_mirror), ctx->cached_sfp_mirror);
+
+	collect_nic_mgmt(ctx, &out->nic);
 	read_port_mib_hw(ctx, 0, &out->uni);
 	read_port_mib_hw(ctx, 2, &out->pon);
 	if (!out->uni.ok)

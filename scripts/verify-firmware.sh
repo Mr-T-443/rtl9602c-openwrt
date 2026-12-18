@@ -174,7 +174,7 @@ if command -v unsquashfs >/dev/null 2>&1 && [[ "$require_openwrt" -eq 1 || "$req
                 exit 1
             fi
         done
-        if grep -qaE 'Content-Encoding: gzip|<!doctype html>' "$fs/usr/sbin/sfp-telem"; then
+        if grep -qaE 'Content-Encoding: gzip|<!doctype html>|MQTT' "$fs/usr/sbin/sfp-telem"; then
             echo "FAIL: embedded HTML/HTTP found inside headless-epon /usr/sbin/sfp-telem" >&2
             exit 1
         fi
