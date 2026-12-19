@@ -14,7 +14,7 @@ void cfg_defaults(struct app_cfg *cfg)
 	cfg->local_port = 4178U;
 	cfg->interval_ms = 2000U;
 	cfg->time_sync = true;
-	cfg->time_sync_s = 3600U;
+	cfg->time_sync_s = 300U;
 	cfg->paused = false;
 	cfg->root = "";
 	cfg->oneshot = false;

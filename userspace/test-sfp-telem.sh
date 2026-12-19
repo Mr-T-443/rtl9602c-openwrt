@@ -133,6 +133,7 @@ printf '%s\n' "$one" | grep -F '"mem":[26752,20100,' >/dev/null
 printf '%s\n' "$one" | grep -F '"wdt":[1,1,120,' >/dev/null
 printf '%s\n' "$one" | grep -F '"rx":-21.67' >/dev/null
 printf '%s\n' "$one" | grep -F '"tx":2.10' >/dev/null
+printf '%s\n' "$one" | grep -F '"b":13.50' >/dev/null
 printf '%s\n' "$one" | grep -F '"fec":[1,1,12,0]' >/dev/null
 printf '%s\n' "$one" | grep -F '"ll":[1,43,1]' >/dev/null
 printf '%s\n' "$one" | grep -F '"00:13:25"' >/dev/null

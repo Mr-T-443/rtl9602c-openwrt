@@ -172,6 +172,7 @@ def validate_telem(raw: str) -> dict:
     assert o["sys"]["rsp"][0] == 2 and o["sys"]["rsp"][1] == 0
     assert abs(o["opt"]["rx"] - (-21.675)) < 0.02
     assert abs(o["opt"]["tx"] - 2.100) < 0.02
+    assert abs(o["opt"]["b"] - 13.500) < 0.01, f"bias scaling bug: {o['opt']['b']}"
     assert abs(o["opt"]["soc"] - 68.5) < 0.05
     assert o["epon"]["fec"][0] == 1 and o["epon"]["fec"][2] == 12
     assert o["epon"]["ll"][0] == 1 and o["epon"]["ll"][1] == 0x2B

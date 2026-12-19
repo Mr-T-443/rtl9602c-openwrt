@@ -104,3 +104,5 @@ Note on RAM budget: target hardware has 32 MiB DRAM (`~25 MiB` usable after kern
 1. Re-flash inactive Slot 0 with the patched image and verify live HTTP `GET /cgi-bin/luci/` (`403` login page + `200` translations/assets), authenticated LuCI **Status → Overview** & **Status → XPON** views, and hyphen-preserved `xpon.status` firmware version.
 2. Validate cold power-cycle recovery, GPON (`O5`) and/or EPON (`PON_MODE=2` + `EPON_MAC_ADDR`) optical registration on a live OLT line, hardware switch forwarding, PPPoE passthrough, and sustained throughput under load.
 3. Only commit the tested slot (`nv commit 0`) after all checks above pass.
+
+* **SFF-8472 bias & clock drift polish:** Fixed SFF-8472 TX bias 1000x scaling (`raw * 2` µA instead of `* 2000`) in `collect_pon.c` and lowered default `time_sync_s` to `300` s (5 min) to keep RTL9602C wall clock within `<1 s`.

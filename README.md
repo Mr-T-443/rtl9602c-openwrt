@@ -80,3 +80,8 @@ By default (`ROOT_PW=openwrt`), both `headless-epon` and `openwrt-luci` match st
 * `svc-dropbear.sh` seeds `/etc/config/shadow` with a blank root password (`root::0:0:99999:7:::`, `chmod 600`) once if absent (zero flash wear afterwards) and starts Dropbear with `-B`, allowing SSH keys and blank-password login until the user sets a password.
 * `/sbin/passwd` (static RLX5281-audited C11 binary, symlinked from `/bin/passwd`) atomically writes SHA-512 (`$6$`) hashes to `/var/config/shadow` (`0600` + `fsync` + `rename`) without touching read-only SquashFS `/etc`, and supports `passwd -d` (clear back to blank), `passwd -l` (lock), and `passwd -u` (unlock). Once a password is set, Dropbear automatically enforces it and rejects blank logins.
 * Strict keys-only builds remain available via `ROOT_PW=locked`.
+
+### Recent Fixes
+
+* **SFF-8472 TX bias scaling (`collect_pon.c`):** Fixed hardware DDM bias and high-alarm limit scaling to `raw * 2 µA` (`mA` with 3 decimal places) instead of `raw * 2000` (which overstated laser bias by 1000×).
+* **Clock drift mitigation:** Lowered default `time_sync_s` from `3600` to `300` s (5 min) so the RTL9602C oscillator stays within `<1 s` of the router clock.

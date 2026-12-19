@@ -138,7 +138,7 @@ void collect_ddm_limits(struct telem_ctx *ctx, struct ddm_limits *lim)
 		lim->temp_lo_wn = raw_temp_mc(be16_at(a + 6));
 		lim->volt_hi_al = (int32_t)be16_at(a + 8) * 100;
 		lim->volt_lo_al = (int32_t)be16_at(a + 10) * 100;
-		lim->bias_hi_al = (int32_t)be16_at(a + 16) * 2000;
+		lim->bias_hi_al = (int32_t)be16_at(a + 16) * 2;
 		lim->tx_hi_al = ddm_raw_to_mdbm(be16_at(b + 0));
 		lim->tx_lo_al = ddm_raw_to_mdbm(be16_at(b + 2));
 		lim->rx_hi_al = ddm_raw_to_mdbm(be16_at(b + 8));
@@ -183,7 +183,7 @@ static void read_hw_ddm_basic(struct telem_ctx *ctx, struct opt_telem *out)
 	if (sw_ddm_read(ctx, DDM_VOLTAGE, raw) == 0)
 		out->volt_uv = (int32_t)be16_at(raw) * 100;
 	if (sw_ddm_read(ctx, DDM_BIAS_CURRENT, raw) == 0)
-		out->bias_ua = (int32_t)be16_at(raw) * 2000;
+		out->bias_ua = (int32_t)be16_at(raw) * 2;
 }
 
 static void read_hw_ddm_power(struct telem_ctx *ctx, struct opt_telem *out)

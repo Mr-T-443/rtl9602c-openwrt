@@ -10,6 +10,6 @@ interval_ms: 2000
 on_demand: 0
 
 [time]
-# Syncs on boot, reboot, and every time_sync_s seconds (default 3600 = 1 hour)
+# Syncs on boot, reboot, and every time_sync_s seconds (default 300 = 5 min to counter crystal drift)
 time_sync: 1
-time_sync_s: 3600
+time_sync_s: 300
